@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Final Audit Report Downloads · CCTaxLab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{
+  --bg:#e7ecf3;--bg-b:#dbe2ec;--ink:#0b1626;--muted:#475569;--dim:#7b8799;
+  --panel:rgba(255,255,255,.86);--line:#d3dce8;--line2:#c2cfdf;--soft:#edf2f8;
+  --acc:#0284c7;--acc2:#0369a1;--acc-rgb:2,132,199;--red:#dc2626;--amber:#a16207;--teal:#0f766e;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--head:"Space Grotesk","Plus Jakarta Sans",sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Plus Jakarta Sans",system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);background:linear-gradient(180deg,var(--bg),var(--bg-b));background-attachment:fixed;min-height:100vh;-webkit-font-smoothing:antialiased}
+button,input{font-family:inherit}
+.wrap{max-width:1180px;margin:0 auto;padding:22px 20px 60px}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.brand h1{margin:0;font-family:var(--head);font-size:22px;letter-spacing:-.2px}
+.brand .sub{margin:2px 0 0;font-size:12px;color:var(--acc2);font-weight:600;letter-spacing:1.2px;text-transform:uppercase}
+.who{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+.who b{color:var(--ink)}
+.back,.ghost{display:inline-flex;align-items:center;gap:6px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;border:1px solid var(--line2);padding:7px 12px;border-radius:8px;background:transparent;cursor:pointer}
+.back:hover,.ghost:hover{color:var(--ink);border-color:var(--muted)}
+.hero{margin:22px 0 14px}
+.hero h2{margin:0;font-family:var(--head);font-size:26px}
+.hero p{margin:6px 0 0;color:var(--muted);font-size:14px}
+.hero p b{color:var(--ink)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line2);margin-bottom:14px;flex-wrap:wrap}
+.tab{appearance:none;border:0;background:none;padding:10px 14px;font-size:14px;font-weight:600;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;cursor:pointer}
+.tab[aria-selected="true"]{color:var(--acc2);border-bottom-color:var(--acc)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;backdrop-filter:blur(8px)}
+.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.tools input{flex:1 1 240px;min-width:0;padding:9px 12px;border:1px solid var(--line2);border-radius:10px;background:#fff;font-size:14px;color:var(--ink)}
+.note{font-size:12.5px;color:var(--muted)}
+.msg{font-size:13px;color:var(--red);margin:0 0 10px}
+.msg.ok{color:var(--teal)}
+.tablebox{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line2);padding:8px;white-space:nowrap;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+td{border-bottom:1px solid var(--line);padding:8px;vertical-align:middle}
+td.nw{white-space:nowrap}
+td.muted{color:var(--dim)}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+.btn{appearance:none;border:0;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:700;color:#fff;background:linear-gradient(135deg,var(--acc2),var(--acc));cursor:pointer;white-space:nowrap}
+.btn.alt{background:transparent;color:var(--muted);border:1px solid var(--line2)}
+.btn.warn{background:transparent;color:var(--amber);border:1px solid var(--amber)}
+.btn:disabled{opacity:.5;cursor:default}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700}
+.pill.dl{background:rgba(15,118,110,.12);color:var(--teal)}
+.pill.nc{background:rgba(161,98,7,.12);color:var(--amber)}
+.gate{max-width:420px;margin:60px auto;text-align:center}
+.gate h3{font-family:var(--head);margin:0 0 8px}
+.gate p{color:var(--muted);font-size:14px}
+.gate form{display:grid;gap:10px;margin-top:16px;text-align:left}
+.gate input{padding:10px 12px;border:1px solid var(--line2);border-radius:10px;font-size:14px}
+.gate .btn{padding:11px 16px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>Final Audit Report Downloads</h1>
+      <p class="sub">CCTaxLab · Cheng &amp; Co Taxation</p>
+    </div>
+    <div class="who" id="who" hidden>
+      <span>Signed in as <b id="whoName"></b></span>
+      <button class="ghost" id="signOut" type="button">Sign out</button>
+    </div>
+  </header>
+  <main id="app"><div class="gate"><p>Loading…</p></div></main>
+</div>
+
+<script>
+/* ---------- configuration ---------- */
+// CCTaxLab portal project: used only to sign staff in with their CCTaxLab login.
+const CCT_URL = 'https://orszbsqshrzhjgtlihzc.supabase.co';
+const CCT_KEY = 'sb_publishable_by4wqCu53U9son8u0kp1qA_Uij0ysHW';
+// Audit Report Tracker project: the "reports" edge function holds the data and the PDFs.
+const FN_URL = 'https://YOUR-PROJECT-REF.supabase.co/functions/v1/reports';
+const FN_KEY = ''; // optional: the tracker project's publishable key
+
+/* ---------- helpers ---------- */
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'text') n.textContent = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null) n.append(c);
+  return n;
+}
+const fmtDay = (s) => s ? new Date(String(s).slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—';
+const fmtTime = (s) => s ? new Date(s).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+const fmtSaved = (s) => s ? new Date(s).toLocaleString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+
+let sb, rows = [], tab = location.hash === '#page2' ? 'page2' : 'page1', q = '', busy = {}, armed = {}, msg = '', msgOk = false;
+
+async function call(action, id, raw) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new Error('Your CCTaxLab session has ended. Please sign in again.');
+  const headers = { 'Content-Type': 'application/json', 'x-cct-token': session.access_token };
+  if (FN_KEY) { headers.apikey = FN_KEY; headers.Authorization = 'Bearer ' + FN_KEY; }
+  const res = await fetch(FN_URL, { method: 'POST', headers, body: JSON.stringify({ action, id }) });
+  if (!res.ok) {
+    let m = 'Request failed (' + res.status + ').';
+    try { m = (await res.json()).error || m; } catch {}
+    throw new Error(m);
+  }
+  return raw ? res : res.json();
+}
+
+/* ---------- sign in ---------- */
+function gate(title, text, withForm) {
+  $('#who').hidden = true;
+  const kids = [el('h3', { text: title }), el('p', { text })];
+  if (withForm) {
+    const err = el('p', { class: 'msg', hidden: true });
+    const form = el('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const f = new FormData(form);
+      const { error } = await sb.auth.signInWithPassword({ email: String(f.get('email')).trim(), password: String(f.get('password')) });
+      if (error) { err.textContent = error.message; err.hidden = false; return; }
+      start();
+    } },
+      el('input', { name: 'email', type: 'email', placeholder: 'CCTaxLab email', required: true, autocomplete: 'username' }),
+      el('input', { name: 'password', type: 'password', placeholder: 'Password', required: true, autocomplete: 'current-password' }),
+      el('button', { class: 'btn', type: 'submit', text: 'Sign in with CCTaxLab' }), err);
+    kids.push(form);
+  }
+  $('#app').replaceChildren(el('div', { class: 'gate card' }, ...kids));
+}
+
+async function start() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return gate('Sign in', 'Use your CCTaxLab portal login.', true);
+  try {
+    const data = await call('list');
+    rows = data.rows || [];
+    $('#whoName').textContent = data.me.name ? `${data.me.name} (${data.me.email})` : data.me.email;
+    $('#who').hidden = false;
+    render();
+  } catch (e) {
+    gate('No access', e.message, false);
+  }
+}
+
+/* ---------- actions ---------- */
+async function refresh() {
+  try { rows = (await call('list')).rows || []; } catch (e) { msg = e.message; msgOk = false; }
+  render();
+}
+
+async function download(r) {
+  if (busy[r.id]) return;
+  busy[r.id] = true; msg = ''; render();
+  try {
+    const res = await call('file', r.id, true);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = el('a', { href: url, download: r.file_name || (r.company + '.pdf') });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    const out = await call('confirm_download', r.id);
+    msg = out.ok ? `${r.company} downloaded and moved to Page 2.` + (out.warning ? ' (' + out.warning + ')' : '') : `${r.company} was already handled by someone else.`;
+    msgOk = !!out.ok && !out.warning;
+  } catch (e) {
+    msg = `${r.company}: ${e.message} Nothing was recorded.`; msgOk = false;
+  }
+  busy[r.id] = false;
+  await refresh();
+}
+
+async function notClient(r) {
+  if (busy[r.id]) return;
+  if (!armed[r.id]) {
+    armed[r.id] = setTimeout(() => { delete armed[r.id]; render(); }, 4000);
+    render(); return;
+  }
+  clearTimeout(armed[r.id]); delete armed[r.id];
+  busy[r.id] = true; msg = ''; render();
+  try {
+    const out = await call('not_cct', r.id);
+    msg = out.ok ? `${r.company} marked Not CCT Client and moved to Page 2.` : `${r.company} was already handled by someone else.`;
+    msgOk = !!out.ok;
+  } catch (e) {
+    msg = `${r.company}: ${e.message} Nothing was recorded.`; msgOk = false;
+  }
+  busy[r.id] = false;
+  await refresh();
+}
+
+/* ---------- render ---------- */
+function render() {
+  const pending = rows.filter((r) => r.status === 'pending');
+  const done = rows.filter((r) => r.status !== 'pending').sort((a, b) => String(b.action_at).localeCompare(String(a.action_at)));
+  const tabBtn = (id, label) => el('button', { class: 'tab', role: 'tab', type: 'button', 'aria-selected': String(tab === id), onclick: () => { tab = id; history.replaceState(null, '', '#' + id); render(); } }, label);
+
+  let body;
+  if (tab === 'page1') {
+    const shown = pending.filter((r) => !q || r.company.toUpperCase().includes(q));
+    const search = el('input', { type: 'search', placeholder: 'Search company…', value: q, 'aria-label': 'Search company',
+      oninput: (e) => { q = e.target.value.trim().toUpperCase(); const pos = e.target.selectionStart; render(); const s = $('#search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } } });
+    search.id = 'search';
+    const tbody = el('tbody');
+    if (!pending.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'All reports have been handled. See Page 2 for the record.' })));
+    else if (!shown.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'No reports match your search.' })));
+    shown.forEach((r) => {
+      const b = busy[r.id];
+      tbody.append(el('tr', {},
+        el('td', { class: 'nw', text: fmtSaved(r.saved_at) }),
+        el('td', { text: r.company }),
+        el('td', { class: 'nw', text: fmtDay(r.fye) }),
+        el('td', { class: 'nw', text: r.fy_folder || '—' }),
+        el('td', {}, el('div', { class: 'acts' },
+          el('button', { class: 'btn', type: 'button', disabled: b, onclick: () => download(r), 'aria-label': 'Download ' + r.company }, b ? 'Working…' : 'Download'),
+          el('button', { class: 'btn ' + (armed[r.id] ? 'warn' : 'alt'), type: 'button', disabled: b, onclick: () => notClient(r), 'aria-label': 'Mark ' + r.company + ' as not a CCT client' }, armed[r.id] ? 'Click again to confirm' : 'Not CCT Client')))));
+    });
+    body = el('section', { class: 'card', id: 'page1' },
+      el('div', { class: 'tools' }, search,
+        el('span', { class: 'note', text: 'Download or Not CCT Client records your CCTaxLab login and the time, moves the report to Page 2 and deletes its PDF from storage. Not CCT Client needs a second click to confirm.' })),
+      msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
+      el('div', { class: 'tablebox' }, el('table', {},
+        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action'].map((h) => el('th', { text: h })))), tbody)));
+  } else {
+    const tbody = el('tbody');
+    if (!done.length) tbody.append(el('tr', {}, el('td', { colspan: 7, class: 'muted', text: 'Nothing recorded yet.' })));
+    done.forEach((r) => {
+      const isNc = r.status === 'not_cct_client';
+      tbody.append(el('tr', {},
+        el('td', { class: 'nw', text: fmtSaved(r.saved_at) }),
+        el('td', { text: r.company }),
+        el('td', { class: 'nw', text: fmtDay(r.fye) }),
+        el('td', { class: 'nw', text: r.fy_folder || '—' }),
+        el('td', { class: 'nw' }, el('span', { class: 'pill ' + (isNc ? 'nc' : 'dl'), text: isNc ? 'Not CCT Client' : 'Downloaded' })),
+        el('td', { text: r.action_by_name ? `${r.action_by_name} (${r.action_by_email})` : (r.action_by_email || '—') }),
+        el('td', { class: 'nw', text: fmtTime(r.action_at) })));
+    });
+    body = el('section', { class: 'card', id: 'page2' },
+      el('div', { class: 'tablebox' }, el('table', {},
+        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action', 'By (CCTaxLab login)', 'Date & time'].map((h) => el('th', { text: h })))), tbody)));
+  }
+
+  $('#app').replaceChildren(
+    el('div', { class: 'hero' },
+      el('h2', { text: 'Audit reports to collect' }),
+      el('p', {}, el('b', { text: String(pending.length) }), ' waiting, ', el('b', { text: String(done.length) }), ' done. Reports saved to the folder from 1 Nov 2026, latest version only.')),
+    el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Pages' },
+      tabBtn('page1', `Page 1 · To download (${pending.length})`),
+      tabBtn('page2', `Page 2 · Record (${done.length})`)),
+    body);
+}
+
+/* ---------- boot ---------- */
+(function boot() {
+  sb = supabase.createClient(CCT_URL, CCT_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+  $('#signOut').addEventListener('click', async () => { await sb.auth.signOut({ scope: 'local' }); rows = []; start(); });
+  if (FN_URL.includes('YOUR-PROJECT-REF')) return gate('Not configured', 'Set FN_URL in index.html to the tracker project’s reports function.', false);
+  start();
+})();
+</script>
+</body>
+</html>

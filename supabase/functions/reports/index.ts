@@ -1,0 +1,143 @@
+// Edge function: reports
+//
+// Every request must carry the caller's CCTaxLab session token in the "x-cct-token" header.
+// The function checks it against the CCTaxLab Supabase project and only lets approved
+// CCTaxLab staff (portal_profiles.status = 'approved') through. The action is then recorded
+// under their CCTaxLab login.
+//
+// Actions (POST JSON body {action, id?}):
+//   list              -> { me, rows }
+//   file              -> the PDF bytes for a pending report
+//   confirm_download  -> mark downloaded, record who/when, delete the PDF from storage
+//   not_cct           -> mark Not CCT Client, record who/when, delete the PDF from storage
+//
+// Deploy with JWT verification off (this function does its own check against CCTaxLab).
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+// CCTaxLab portal project. The publishable key is public by design (it is in the portal's HTML).
+const CCT_URL = "https://orszbsqshrzhjgtlihzc.supabase.co";
+const CCT_KEY = "sb_publishable_by4wqCu53U9son8u0kp1qA_Uij0ysHW";
+const BUCKET = "audit-reports";
+
+const ALLOWED_ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "https://clowws-byte.github.io")
+  .split(",").map((s) => s.trim()).filter(Boolean);
+
+function cors(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin") ?? "";
+  const allow = ALLOWED_ORIGINS.includes("*") || ALLOWED_ORIGINS.includes(origin) ? origin || "*" : ALLOWED_ORIGINS[0];
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cct-token, x-client-info",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+}
+
+function json(req: Request, status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors(req), "Content-Type": "application/json" },
+  });
+}
+
+const admin = createClient(
+  Deno.env.get("SUPABASE_URL")!,
+  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+  { auth: { persistSession: false } },
+);
+
+async function cctStaff(token: string) {
+  const cct = createClient(CCT_URL, CCT_KEY, {
+    auth: { persistSession: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const { data: u, error } = await cct.auth.getUser(token);
+  if (error || !u?.user) return null;
+  const { data: prof } = await cct
+    .from("portal_profiles")
+    .select("email,full_name,status,is_admin")
+    .eq("id", u.user.id)
+    .maybeSingle();
+  if (!prof || prof.status !== "approved") return null;
+  return { id: u.user.id, email: prof.email ?? u.user.email ?? "", name: prof.full_name ?? "", isAdmin: !!prof.is_admin };
+}
+
+async function finish(id: string, status: "downloaded" | "not_cct_client", who: { id: string; email: string; name: string }) {
+  const { data: row, error } = await admin
+    .from("audit_reports")
+    .update({
+      status,
+      action_by_id: who.id,
+      action_by_email: who.email,
+      action_by_name: who.name,
+      action_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .eq("status", "pending")
+    .select("id,storage_path")
+    .maybeSingle();
+  if (error) throw error;
+  if (!row) return { ok: false, reason: "already_done" };
+  if (row.storage_path) {
+    const { error: rmErr } = await admin.storage.from(BUCKET).remove([row.storage_path]);
+    if (!rmErr) await admin.from("audit_reports").update({ storage_path: null }).eq("id", id);
+    else return { ok: true, warning: "recorded, but the PDF could not be removed from storage" };
+  }
+  return { ok: true };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors(req) });
+  if (req.method !== "POST") return json(req, 405, { error: "POST only" });
+
+  const token = req.headers.get("x-cct-token") ?? "";
+  if (!token) return json(req, 401, { error: "Sign in to CCTaxLab first." });
+  const who = await cctStaff(token);
+  if (!who) return json(req, 403, { error: "Your CCTaxLab account is not approved for this tool." });
+
+  let body: { action?: string; id?: string } = {};
+  try { body = await req.json(); } catch { /* empty body */ }
+
+  try {
+    switch (body.action) {
+      case "list": {
+        const { data, error } = await admin
+          .from("audit_reports")
+          .select("id,company,fye,fy_folder,saved_at,file_name,status,action_by_email,action_by_name,action_at")
+          .order("saved_at", { ascending: false });
+        if (error) throw error;
+        return json(req, 200, { me: { email: who.email, name: who.name }, rows: data });
+      }
+      case "file": {
+        if (!body.id) return json(req, 400, { error: "id required" });
+        const { data: row } = await admin
+          .from("audit_reports").select("file_name,storage_path,status").eq("id", body.id).maybeSingle();
+        if (!row || row.status !== "pending" || !row.storage_path) return json(req, 404, { error: "This report is no longer available to download." });
+        const { data: blob, error } = await admin.storage.from(BUCKET).download(row.storage_path);
+        if (error || !blob) return json(req, 404, { error: "The PDF could not be found in storage." });
+        return new Response(blob, {
+          headers: {
+            ...cors(req),
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename="${encodeURIComponent(row.file_name)}"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      case "confirm_download": {
+        if (!body.id) return json(req, 400, { error: "id required" });
+        return json(req, 200, await finish(body.id, "downloaded", who));
+      }
+      case "not_cct": {
+        if (!body.id) return json(req, 400, { error: "id required" });
+        return json(req, 200, await finish(body.id, "not_cct_client", who));
+      }
+      default:
+        return json(req, 400, { error: "Unknown action" });
+    }
+  } catch (e) {
+    console.error(e);
+    return json(req, 500, { error: "Server error. Please try again." });
+  }
+});
