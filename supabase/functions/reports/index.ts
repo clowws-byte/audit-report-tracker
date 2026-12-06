@@ -10,6 +10,8 @@
 //   file              -> the PDF bytes for a pending report
 //   confirm_download  -> mark downloaded, record who/when, delete the PDF from storage
 //   not_cct           -> mark Not CCT Client, record who/when, delete the PDF from storage
+//   restore           -> CCTaxLab admins only: move a report back to pending (Page 1).
+//                        Its PDF was deleted, so the next sync_reports.py run re-uploads it.
 //
 // Deploy with JWT verification off (this function does its own check against CCTaxLab).
 
@@ -104,10 +106,10 @@ Deno.serve(async (req) => {
       case "list": {
         const { data, error } = await admin
           .from("audit_reports")
-          .select("id,company,fye,fy_folder,saved_at,file_name,status,action_by_email,action_by_name,action_at")
+          .select("id,company,fye,fy_folder,saved_at,file_name,status,storage_path,action_by_email,action_by_name,action_at,restored_by_email,restored_by_name,restored_at")
           .order("saved_at", { ascending: false });
         if (error) throw error;
-        return json(req, 200, { me: { email: who.email, name: who.name }, rows: data });
+        return json(req, 200, { me: { email: who.email, name: who.name, isAdmin: who.isAdmin }, rows: data });
       }
       case "file": {
         if (!body.id) return json(req, 400, { error: "id required" });
@@ -132,6 +134,25 @@ Deno.serve(async (req) => {
       case "not_cct": {
         if (!body.id) return json(req, 400, { error: "id required" });
         return json(req, 200, await finish(body.id, "not_cct_client", who));
+      }
+      case "restore": {
+        if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can restore reports." });
+        if (!body.id) return json(req, 400, { error: "id required" });
+        const { data: row, error } = await admin
+          .from("audit_reports")
+          .update({
+            status: "pending",
+            restored_by_email: who.email,
+            restored_by_name: who.name,
+            restored_at: new Date().toISOString(),
+            action_by_id: null, action_by_email: null, action_by_name: null, action_at: null,
+          })
+          .eq("id", body.id)
+          .neq("status", "pending")
+          .select("id,storage_path")
+          .maybeSingle();
+        if (error) throw error;
+        return json(req, 200, row ? { ok: true, needsPdf: !row.storage_path } : { ok: false, reason: "already_pending" });
       }
       default:
         return json(req, 400, { error: "Unknown action" });

@@ -17,6 +17,9 @@ create table if not exists public.audit_reports (
   action_by_email text,                                   -- CCTaxLab login
   action_by_name  text,
   action_at       timestamptz,
+  restored_by_email text,                                 -- CCTaxLab admin who last restored it
+  restored_by_name  text,
+  restored_at       timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );

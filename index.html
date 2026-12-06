@@ -101,7 +101,8 @@ const fmtDay = (s) => s ? new Date(String(s).slice(0, 10) + 'T00:00:00Z').toLoca
 const fmtTime = (s) => s ? new Date(s).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const fmtSaved = (s) => s ? new Date(s).toLocaleString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
 
-let sb, rows = [], tab = location.hash === '#page2' ? 'page2' : 'page1', q = '', busy = {}, armed = {}, msg = '', msgOk = false;
+let armedR = {};
+let sb, me = {}, rows = [], tab = location.hash === '#page2' ? 'page2' : 'page1', q = '', busy = {}, armed = {}, msg = '', msgOk = false;
 
 async function call(action, id, raw) {
   const { data: { session } } = await sb.auth.getSession();
@@ -145,6 +146,7 @@ async function start() {
   try {
     const data = await call('list');
     rows = data.rows || [];
+    me = data.me || {};
     $('#whoName').textContent = data.me.name ? `${data.me.name} (${data.me.email})` : data.me.email;
     $('#who').hidden = false;
     render();
@@ -198,6 +200,25 @@ async function notClient(r) {
   await refresh();
 }
 
+async function restore(r) {
+  if (busy[r.id]) return;
+  if (!armedR[r.id]) {
+    armedR[r.id] = setTimeout(() => { delete armedR[r.id]; render(); }, 4000);
+    render(); return;
+  }
+  clearTimeout(armedR[r.id]); delete armedR[r.id];
+  busy[r.id] = true; msg = ''; render();
+  try {
+    const out = await call('restore', r.id);
+    msg = out.ok ? `${r.company} restored to Page 1.` + (out.needsPdf ? ' Its PDF will be re-attached the next time the sync script runs.' : '') : `${r.company} is already on Page 1.`;
+    msgOk = !!out.ok;
+  } catch (e) {
+    msg = `${r.company}: ${e.message}`; msgOk = false;
+  }
+  busy[r.id] = false;
+  await refresh();
+}
+
 /* ---------- render ---------- */
 function render() {
   const pending = rows.filter((r) => r.status === 'pending');
@@ -217,11 +238,13 @@ function render() {
       const b = busy[r.id];
       tbody.append(el('tr', {},
         el('td', { class: 'nw', text: fmtSaved(r.saved_at) }),
-        el('td', { text: r.company }),
+        el('td', {}, r.company, r.restored_at ? el('span', { class: 'pill nc', style: 'margin-left:6px', text: 'Restored ' + fmtTime(r.restored_at) }) : null),
         el('td', { class: 'nw', text: fmtDay(r.fye) }),
         el('td', { class: 'nw', text: r.fy_folder || '—' }),
         el('td', {}, el('div', { class: 'acts' },
-          el('button', { class: 'btn', type: 'button', disabled: b, onclick: () => download(r), 'aria-label': 'Download ' + r.company }, b ? 'Working…' : 'Download'),
+          r.storage_path
+            ? el('button', { class: 'btn', type: 'button', disabled: b, onclick: () => download(r), 'aria-label': 'Download ' + r.company }, b ? 'Working…' : 'Download')
+            : el('button', { class: 'btn alt', type: 'button', disabled: true, title: 'The PDF will be re-attached the next time the sync script runs.' }, 'PDF pending sync'),
           el('button', { class: 'btn ' + (armed[r.id] ? 'warn' : 'alt'), type: 'button', disabled: b, onclick: () => notClient(r), 'aria-label': 'Mark ' + r.company + ' as not a CCT client' }, armed[r.id] ? 'Click again to confirm' : 'Not CCT Client')))));
     });
     body = el('section', { class: 'card', id: 'page1' },
@@ -232,7 +255,7 @@ function render() {
         el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action'].map((h) => el('th', { text: h })))), tbody)));
   } else {
     const tbody = el('tbody');
-    if (!done.length) tbody.append(el('tr', {}, el('td', { colspan: 7, class: 'muted', text: 'Nothing recorded yet.' })));
+    if (!done.length) tbody.append(el('tr', {}, el('td', { colspan: 8, class: 'muted', text: 'Nothing recorded yet.' })));
     done.forEach((r) => {
       const isNc = r.status === 'not_cct_client';
       tbody.append(el('tr', {},
@@ -242,11 +265,16 @@ function render() {
         el('td', { class: 'nw', text: r.fy_folder || '—' }),
         el('td', { class: 'nw' }, el('span', { class: 'pill ' + (isNc ? 'nc' : 'dl'), text: isNc ? 'Not CCT Client' : 'Downloaded' })),
         el('td', { text: r.action_by_name ? `${r.action_by_name} (${r.action_by_email})` : (r.action_by_email || '—') }),
-        el('td', { class: 'nw', text: fmtTime(r.action_at) })));
+        el('td', { class: 'nw', text: fmtTime(r.action_at) }),
+        el('td', {}, me.isAdmin
+          ? el('button', { class: 'btn ' + (armedR[r.id] ? 'warn' : 'alt'), type: 'button', disabled: busy[r.id], onclick: () => restore(r), 'aria-label': 'Restore ' + r.company + ' to Page 1' }, busy[r.id] ? 'Working…' : (armedR[r.id] ? 'Click again to restore' : 'Restore'))
+          : '—')));
     });
     body = el('section', { class: 'card', id: 'page2' },
+      el('p', { class: 'note', style: 'margin:0 0 10px', text: 'CCTaxLab admins can Restore a report to Page 1 (click twice to confirm). Its PDF is re-attached from the Z: drive the next time the sync script runs.' }),
+      msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
       el('div', { class: 'tablebox' }, el('table', {},
-        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action', 'By (CCTaxLab login)', 'Date & time'].map((h) => el('th', { text: h })))), tbody)));
+        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action', 'By (CCTaxLab login)', 'Date & time', 'Admin'].map((h) => el('th', { text: h })))), tbody)));
   }
 
   $('#app').replaceChildren(
