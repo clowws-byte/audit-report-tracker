@@ -10,6 +10,8 @@
 //   file              -> the file bytes for a pending audit report or AWP
 //   confirm_download  -> mark downloaded, record who/when, delete the PDF from storage
 //   not_cct           -> mark Not CCT Client, record who/when, delete the PDF from storage
+//   admin_state       -> CCTaxLab admins only: ids/status/saved_at of every row (for the Sync button)
+//   ?action=admin_upload (body = file bytes, header x-meta = base64 JSON) -> admins only: add/update a waiting file
 //   restore           -> CCTaxLab admins only: move a report back to pending (Page 1).
 //                        Its PDF was deleted, so the next sync_reports.py run re-uploads it.
 //
@@ -30,6 +32,51 @@ const MIME: Record<string, string> = {
   doc: "application/msword",
   zip: "application/zip",
 };
+const UPLOAD_EXT = new Set(["pdf", "xlsx", "xlsm", "xls", "docx", "doc", "zip"]);
+const MAX_BYTES = 50 * 1024 * 1024;
+const str = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : null);
+
+async function adminUpload(req: Request) {
+  let meta: Record<string, unknown>;
+  try {
+    const b64 = req.headers.get("x-meta") ?? "";
+    meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))));
+  } catch {
+    return { status: 400, body: { error: "Bad x-meta" } };
+  }
+  const id = str(meta.id, 120);
+  const docType = meta.doc_type === "awp" ? "awp" : meta.doc_type === "report" ? "report" : null;
+  const ext = (str(meta.ext, 10) ?? "").toLowerCase().replace(/^\./, "");
+  const fileName = str(meta.file_name, 400);
+  const company = str(meta.company, 400);
+  if (!id || !/^[ra]_[A-Za-z0-9_]{1,110}$/.test(id) || !docType || !UPLOAD_EXT.has(ext) || !fileName || !company) {
+    return { status: 400, body: { error: "Missing or invalid fields" } };
+  }
+  if ((docType === "report") !== id.startsWith("r_")) return { status: 400, body: { error: "id/type mismatch" } };
+  const fye = typeof meta.fye === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.fye) ? meta.fye : null;
+  const savedAt = typeof meta.saved_at === "string" && !isNaN(Date.parse(meta.saved_at)) ? meta.saved_at : null;
+
+  const { data: cur } = await admin.from("audit_reports").select("status,storage_path").eq("id", id).maybeSingle();
+  if (cur && cur.status !== "pending") return { status: 200, body: { ok: true, skipped: "already_handled" } };
+
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (!bytes.length) return { status: 400, body: { error: "Empty file" } };
+  if (bytes.length > MAX_BYTES) return { status: 413, body: { error: "File larger than 50 MB" } };
+
+  const obj = `${id}.${ext}`;
+  const { error: upErr } = await admin.storage.from(BUCKET).upload(obj, bytes, { contentType: mimeOf(fileName), upsert: true });
+  if (upErr) throw upErr;
+  if (cur?.storage_path && cur.storage_path !== obj) await admin.storage.from(BUCKET).remove([cur.storage_path]);
+  const row = {
+    id, doc_type: docType, company, fye, saved_at: savedAt, file_name: fileName,
+    fy_folder: str(meta.fy_folder, 20) ?? "", source_path: str(meta.source_path, 800),
+    source_root: str(meta.source_root, 400), storage_path: obj, status: "pending",
+  };
+  const { error: rowErr } = await admin.from("audit_reports").upsert(row, { onConflict: "id" });
+  if (rowErr) throw rowErr;
+  return { status: 200, body: { ok: true, added: !cur, attached: !!cur && !cur.storage_path, replaced: !!cur?.storage_path } };
+}
+
 const mimeOf = (name: string) => MIME[(name.split(".").pop() ?? "").toLowerCase()] ?? "application/octet-stream";
 // Address of this tool on the CCTaxLab portal tile (portal_tools.url). Used, like the June FYE
 // pipeline, to read the person's View/Edit level for this tool.
@@ -43,7 +90,7 @@ function cors(req: Request): Record<string, string> {
   const allow = ALLOWED_ORIGINS.includes("*") || ALLOWED_ORIGINS.includes(origin) ? origin || "*" : ALLOWED_ORIGINS[0];
   return {
     "Access-Control-Allow-Origin": allow,
-    "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cct-token, x-client-info",
+    "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-cct-token, x-client-info, x-meta",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Vary": "Origin",
   };
@@ -118,6 +165,17 @@ Deno.serve(async (req) => {
   const who = await cctStaff(token);
   if (!who) return json(req, 403, { error: "Your CCTaxLab account is not approved for this tool." });
 
+  if (new URL(req.url).searchParams.get("action") === "admin_upload") {
+    if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can sync files." });
+    try {
+      const out = await adminUpload(req);
+      return json(req, out.status, out.body);
+    } catch (e) {
+      console.error(e);
+      return json(req, 500, { error: "Server error. Please try again." });
+    }
+  }
+
   let body: { action?: string; id?: string } = {};
   try { body = await req.json(); } catch { /* empty body */ }
 
@@ -159,6 +217,12 @@ Deno.serve(async (req) => {
       case "not_cct": {
         if (!body.id) return json(req, 400, { error: "id required" });
         return json(req, 200, await finish(body.id, "not_cct_client", who));
+      }
+      case "admin_state": {
+        if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can sync files." });
+        const { data, error } = await admin.from("audit_reports").select("id,status,saved_at,storage_path");
+        if (error) throw error;
+        return json(req, 200, (data ?? []).map((r) => ({ id: r.id, status: r.status, saved_at: r.saved_at, has_file: !!r.storage_path })));
       }
       case "restore": {
         if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can restore reports." });

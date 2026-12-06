@@ -67,6 +67,14 @@ td .note{margin-top:2px}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:500}
 .pill.dl{background:#ecfdf5;color:var(--teal)}
 .pill.nc{background:#fffbeb;color:var(--amber)}
+.syncpanel{border:1px solid var(--line2);border-radius:10px;padding:16px;margin:18px 0 0;background:var(--soft)}
+.synchead{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px}
+.syncrow{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line2)}
+.syncname{font-weight:600;font-size:13.5px}
+.msg.run{color:var(--ink)}
+.synclog summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
+.synclog pre{white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;background:#fff;border:1px solid var(--line2);border-radius:6px;padding:8px}
+@media (max-width:700px){.syncrow{grid-template-columns:1fr}}
 .gate{max-width:440px;margin:80px auto;text-align:center;border:1px solid var(--line2);border-radius:12px;padding:28px}
 .gate h3{margin:0 0 8px;font-size:18px;font-weight:600}
 .gate p{color:var(--muted);font-size:14px}
@@ -82,9 +90,11 @@ td .note{margin-top:2px}
     <div class="who" id="who" hidden>
       <span>Signed in as <b id="whoName"></b></span>
       <span class="pill" id="whoRole"></span>
+      <button class="back" id="syncBtn" type="button" hidden>Sync from Z: drive</button>
       <a class="back" href="https://clowws-byte.github.io/cctaxlab/">CCTaxLab</a>
     </div>
   </header>
+  <div id="syncbox"></div>
   <main id="app"><div class="gate"><p>Loading…</p></div></main>
 </div>
 
@@ -166,6 +176,7 @@ async function start() {
     $('#whoRole').textContent = me.isAdmin ? 'Admin' : (me.canEdit ? 'Staff' : 'View only');
     $('#whoRole').className = 'pill ' + (me.isAdmin ? 'dl' : 'nc');
     $('#who').hidden = false;
+    renderSync();
     render();
   } catch (e) {
     if (/not approved/i.test(e.message)) gate('Account not approved', 'Your CCTaxLab account is waiting for approval by an administrator.');
@@ -235,6 +246,206 @@ async function restore(r) {
   }
   busy[r.id] = false;
   await refresh();
+}
+
+/* ---------- admin: sync from Z: drive (Chrome / Edge) ---------- */
+const AWP_EXTS = ['.pdf', '.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.zip'];
+const SOURCES = [
+  { key: 'report', type: 'report', label: 'Audit reports', path: 'Z:\\HQ\\SharingFromAudit\\AuditReportHQ\\7. FINAL AUDIT REPORT (UPDATE REVENUE)', exts: ['.pdf'] },
+  { key: 'awp_hq', type: 'awp', label: 'AWP · HQ', path: 'Z:\\HQ\\SharingFromAudit\\HQ\\3.0 Tax Dept (AWP)', exts: AWP_EXTS },
+  { key: 'awp_srb', type: 'awp', label: 'AWP · Seremban', path: 'Z:\\HQ\\SharingFromAudit\\Seremban', exts: AWP_EXTS },
+];
+const CUTOFF_MS = Date.parse('2026-11-01T00:00:00+08:00');
+const S = { open: false, handles: {}, perm: {}, running: false, cancel: false, status: '', log: [], loaded: false };
+
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('audit-tracker', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('handles');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function idbGet(k) { const d = await idb(); return new Promise((res) => { const q = d.transaction('handles').objectStore('handles').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); }
+async function idbSet(k, v) { const d = await idb(); return new Promise((res) => { const t = d.transaction('handles', 'readwrite'); t.objectStore('handles').put(v, k); t.oncomplete = res; t.onerror = res; }); }
+
+async function loadHandles() {
+  for (const s of SOURCES) {
+    try {
+      const h = await idbGet(s.key);
+      if (h) { S.handles[s.key] = h; S.perm[s.key] = await h.queryPermission({ mode: 'read' }); }
+    } catch { /* ignore */ }
+  }
+  S.loaded = true;
+}
+
+async function chooseFolder(s) {
+  try {
+    const h = await window.showDirectoryPicker({ id: s.key, mode: 'read' });
+    const want = s.path.split('\\').pop();
+    if (h.name !== want && !confirm(`You chose "${h.name}", but this slot is for "${want}". Use it anyway?`)) return;
+    S.handles[s.key] = h; S.perm[s.key] = 'granted';
+    await idbSet(s.key, h);
+  } catch (e) { if (e && e.name !== 'AbortError') S.status = 'Could not open that folder: ' + e.message; }
+  renderSync();
+}
+async function allowFolder(s) {
+  try { S.perm[s.key] = await S.handles[s.key].requestPermission({ mode: 'read' }); } catch { /* ignore */ }
+  renderSync();
+}
+
+const normKey = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/SDNBHD/g, '');
+const slug = (s, n) => s.replace(/[^A-Za-z0-9]/g, '').slice(0, n);
+function parseName(stem) {
+  const m = stem.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  const fye = m ? `${m[3]}-${String(+m[2]).padStart(2, '0')}-${String(+m[1]).padStart(2, '0')}` : null;
+  let company = stem.split(/\s*-?\s*(?:FYE\s*)?\d{1,2}\.\d{1,2}\.\d{4}/)[0].replace(/^[\s-]+|[\s-]+$/g, '').toUpperCase();
+  if (!company) company = stem.toUpperCase();
+  return { company, fye };
+}
+async function sha1hex8(s) {
+  const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 8);
+}
+async function makeId(type, company, fye, stem) {
+  const f = fye ? fye.replace(/-/g, '') : 'nodate';
+  if (type === 'report') return 'r_' + slug(company, 40) + '_' + f;
+  return 'a_' + slug(company, 30) + '_' + f + '_' + await sha1hex8(normKey(stem));
+}
+function similar(a, b) {
+  if (a === b) return true;
+  const max = Math.max(a.length, b.length);
+  if (!max) return true;
+  if (Math.abs(a.length - b.length) / max > 0.1) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j), cur = new Array(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    [prev, cur] = [cur, prev];
+  }
+  return 1 - prev[b.length] / max >= 0.9;
+}
+
+async function walk(dir, prefix, s, out, counter) {
+  for await (const [name, h] of dir.entries()) {
+    if (S.cancel) return;
+    if (h.kind === 'directory') { await walk(h, prefix + name + '/', s, out, counter); continue; }
+    const dot = name.lastIndexOf('.');
+    const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+    if (!s.exts.includes(ext) || name.startsWith('~$')) continue;
+    counter.n++;
+    if (counter.n % 50 === 0) { S.status = `Scanning ${s.label}… ${counter.n.toLocaleString()} files checked`; renderSync(); }
+    let file;
+    try { file = await h.getFile(); } catch { continue; }
+    if (file.lastModified < CUTOFF_MS) continue;
+    const rel = prefix + name;
+    const stem = dot >= 0 ? name.slice(0, dot) : name;
+    const p = parseName(stem);
+    const top = rel.split('/')[0];
+    const fy = top.match(/(20\d{2})/);
+    out.push({ s, file, rel, name, stem, ext, mtime: file.lastModified, company: p.company, fye: p.fye,
+      fy_folder: fy && rel.includes('/') ? fy[1] : (p.fye ? p.fye.slice(0, 4) : ''),
+      key: s.type === 'report' ? normKey(p.company) : normKey(stem) });
+  }
+}
+
+async function runSync() {
+  if (S.running) return;
+  const ready = SOURCES.filter((s) => S.handles[s.key] && S.perm[s.key] === 'granted');
+  if (!ready.length) { S.status = 'Choose at least one folder first.'; renderSync(); return; }
+  S.running = true; S.cancel = false; S.log = []; renderSync();
+  const log = (t) => { S.log.unshift(t); if (S.log.length > 200) S.log.pop(); };
+  try {
+    const found = [];
+    const counter = { n: 0 };
+    for (const s of ready) await walk(S.handles[s.key], '', s, found, counter);
+    if (S.cancel) throw new Error('Sync cancelled.');
+    found.sort((a, b) => b.mtime - a.mtime);
+    const latest = [];
+    for (const f of found) if (!latest.some((g) => g.s.type === f.s.type && g.fye === f.fye && similar(g.key, f.key))) latest.push(f);
+
+    S.status = 'Comparing with the tracker…'; renderSync();
+    const state = new Map((await call('admin_state')).map((r) => [r.id, r]));
+    const todo = [];
+    let same = 0, handled = 0;
+    for (const f of latest) {
+      f.id = await makeId(f.s.type, f.company, f.fye, f.stem);
+      const cur = state.get(f.id);
+      if (cur && cur.status !== 'pending') { handled++; continue; }
+      if (cur && cur.has_file && cur.saved_at && Date.parse(cur.saved_at) + 1000 >= f.mtime) { same++; continue; }
+      f.cur = cur; todo.push(f);
+    }
+
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) throw new Error('Your CCTaxLab session has ended. Please sign in again.');
+    let added = 0, updated = 0, failed = 0;
+    for (let i = 0; i < todo.length; i++) {
+      if (S.cancel) { log('Cancelled.'); break; }
+      const f = todo[i];
+      S.status = `Uploading ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
+      if (f.file.size > 50 * 1024 * 1024) { failed++; log(`Skipped (over 50 MB): ${f.rel}`); continue; }
+      const meta = { id: f.id, doc_type: f.s.type, company: f.company, fye: f.fye, fy_folder: f.fy_folder,
+        saved_at: new Date(f.mtime).toISOString(), file_name: f.name, source_path: f.rel, source_root: f.s.path, ext: f.ext };
+      const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(meta))));
+      try {
+        const headers = { 'x-cct-token': session.access_token, 'x-meta': b64, 'Content-Type': 'application/octet-stream' };
+        if (FN_KEY) { headers.apikey = FN_KEY; headers.Authorization = 'Bearer ' + FN_KEY; }
+        const res = await fetch(FN_URL + '?action=admin_upload', { method: 'POST', headers, body: f.file });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || ('HTTP ' + res.status));
+        if (out.skipped) handled++;
+        else if (out.replaced) { updated++; log(`Updated ${typeName(f.s.type)}: ${f.company} (${f.rel})`); }
+        else { added++; log(`${out.attached ? 'Attached' : 'Added'} ${typeName(f.s.type)}: ${f.company} (${f.rel})`); }
+      } catch (e) { failed++; log(`Failed: ${f.rel} – ${e.message}`); }
+    }
+    const nr = latest.filter((f) => f.s.type === 'report').length;
+    S.status = `Done. Found ${nr} audit reports and ${latest.length - nr} AWPs since 1 Nov 2026. ` +
+      `Added/attached ${added}, updated ${updated}, unchanged ${same}, already handled ${handled}` + (failed ? `, failed ${failed}` : '') + '.';
+  } catch (e) {
+    S.status = e.message || 'Sync failed.';
+  }
+  S.running = false; renderSync();
+  await refresh();
+}
+
+function renderSync() {
+  const box = $('#syncbox'); if (!box) return;
+  const btn = $('#syncBtn');
+  if (btn) btn.hidden = !me.isAdmin;
+  if (!me.isAdmin || !S.open) { box.replaceChildren(); return; }
+  if (!window.showDirectoryPicker) {
+    box.replaceChildren(el('div', { class: 'syncpanel' }, el('b', { text: 'Sync from Z: drive' }),
+      el('p', { class: 'note', text: 'This needs Google Chrome or Microsoft Edge on a PC that can open the Z: drive.' }),
+      el('button', { class: 'btn alt', type: 'button', onclick: () => { S.open = false; renderSync(); } }, 'Close')));
+    return;
+  }
+  const rowsEl = SOURCES.map((s) => {
+    const h = S.handles[s.key], p = S.perm[s.key];
+    const state = !h ? ['Not chosen', ''] : p === 'granted' ? ['Ready', 'ok'] : ['Needs permission', 'warn'];
+    return el('div', { class: 'syncrow' },
+      el('div', {}, el('div', { class: 'syncname', text: s.label }), el('div', { class: 'note', text: s.path })),
+      el('span', { class: 'pill ' + (state[1] === 'ok' ? 'dl' : state[1] === 'warn' ? 'nc' : ''), text: state[0] }),
+      el('div', { class: 'acts' },
+        h && p !== 'granted' ? el('button', { class: 'btn', type: 'button', disabled: S.running, onclick: () => allowFolder(s) }, 'Allow') : null,
+        el('button', { class: 'btn alt', type: 'button', disabled: S.running, onclick: () => chooseFolder(s) }, h ? 'Change folder' : 'Choose folder')));
+  });
+  box.replaceChildren(el('div', { class: 'syncpanel' },
+    el('div', { class: 'synchead' },
+      el('div', {}, el('b', { text: 'Sync from Z: drive' }),
+        el('p', { class: 'note', style: 'margin:2px 0 0', text: 'Uploads files saved since 1 Nov 2026 (latest version), and updates any that changed. Admins only. Choose each folder once; this browser remembers it.' })),
+      el('div', { class: 'acts' },
+        S.running
+          ? el('button', { class: 'btn warn', type: 'button', onclick: () => { S.cancel = true; S.status = 'Stopping…'; renderSync(); } }, 'Stop')
+          : el('button', { class: 'btn', type: 'button', onclick: runSync }, 'Sync now'),
+        el('button', { class: 'btn alt', type: 'button', disabled: S.running, onclick: () => { S.open = false; renderSync(); } }, 'Close'))),
+    ...rowsEl,
+    S.status ? el('p', { class: 'msg' + (/^Done/.test(S.status) ? ' ok' : S.running ? ' run' : ''), text: S.status }) : null,
+    S.log.length ? el('details', { class: 'synclog' }, el('summary', { text: `Details (${S.log.length})` }), el('pre', { text: S.log.join('\n') })) : null));
+}
+
+async function openSync() {
+  S.open = !S.open;
+  if (S.open && !S.loaded && window.showDirectoryPicker) await loadHandles();
+  renderSync();
 }
 
 /* ---------- export ---------- */
@@ -374,6 +585,7 @@ function render() {
 /* ---------- boot ---------- */
 (function boot() {
   sb = supabase.createClient(CCT_URL, CCT_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+  $('#syncBtn').addEventListener('click', openSync);
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT' || ev === 'SIGNED_IN') start(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('#who') && !$('#who').hidden) refresh(); });
   if (FN_URL.includes('YOUR-PROJECT-REF')) return gate('Not configured', 'Set FN_URL in index.html to the tracker project’s reports function.', false);

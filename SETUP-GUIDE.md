@@ -71,6 +71,14 @@ and a Windows PC that can open the Z: drive.
 
 ---
 
+## Part B2 — Sync button (admins, no install)
+
+CCTaxLab admins see **Sync from Z: drive** at the top of the tracker (Chrome or Edge, on a PC that can open Z:).
+First time: press **Choose folder** for each of the three folders (audit reports, AWP · HQ, AWP · Seremban);
+the browser remembers them. Then **Sync now** uploads files saved since 1 Nov 2026 (latest version) and updates any
+that changed. On a later visit the browser may ask once to **Allow** access again.
+Server side: `reports` function actions `admin_state` and `?action=admin_upload` (CCTaxLab admins only).
+
 ## Part C — Automatic upload from the Z: drive
 
 Use the **Audit Tracker Uploader** zip (sent privately; it contains this PC's upload token, so it is
