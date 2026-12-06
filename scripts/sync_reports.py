@@ -38,8 +38,7 @@ REPORT_EXT = (".pdf",)
 AWP_EXT = (".pdf", ".xlsx", ".xlsm", ".xls", ".docx", ".doc", ".zip")
 SOURCES = [
     ("report", r"Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)", REPORT_EXT),
-    ("awp", r"Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)", AWP_EXT),
-    ("awp", r"Z:\HQ\SharingFromAudit\Seremban", AWP_EXT),
+    # AWPs (one ZIP per client folder) are synced by uploader/sync.ps1 or the dashboard's admin Sync button.
 ]
 CUTOFF = dt.datetime(2026, 11, 1, tzinfo=dt.timezone(dt.timedelta(hours=8)))  # Malaysia time
 BUCKET = "audit-reports"

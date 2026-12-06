@@ -1,14 +1,19 @@
 # Audit Report and AWP Tracker - uploader for the office PC (Windows PowerShell 5.1+, nothing to install).
 #
-# Scans the Z: drive folders below for files saved on or after 1 Nov 2026, keeps the latest version,
-# and sends new or updated ones to the tracker through the "ingest" function.
-# Reads INGEST_URL and INGEST_TOKEN from settings.txt in the same folder.
-# Writes a log to sync_log.txt in the same folder.
+# Audit reports: one row per company + FYE, the latest PDF saved on or after 1 Nov 2026.
+# Audit AWPs:    one row per client folder (company + FYE taken from the folder name, e.g.
+#                "X Nine Sdn Bhd 30.06.2026" or "Mygam Interactive Sdn Bhd- 30 June 2026"), uploaded as
+#                one ZIP of that client's whole folder, when anything inside was saved on or after 1 Nov 2026.
+# Reads INGEST_URL and INGEST_TOKEN from settings.txt in the same folder; writes sync_log.txt there.
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $logFile = Join-Path $here 'sync_log.txt'
+$mutex = New-Object System.Threading.Mutex($false, 'Local\AuditTrackerSync')
+if (-not $mutex.WaitOne(0)) { exit 0 }   # another sync is still running
 
 function Log([string]$msg) {
     $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $msg
@@ -27,15 +32,58 @@ $url = $settings['INGEST_URL']; $token = $settings['INGEST_TOKEN']
 if (-not $url -or -not $token) { Log 'INGEST_URL or INGEST_TOKEN missing in settings.txt'; exit 1 }
 
 $sources = @(
-    @{ type = 'report'; root = 'Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)'; ext = @('.pdf') },
-    @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)';  ext = @('.pdf', '.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.zip') },
-    @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\Seremban';               ext = @('.pdf', '.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.zip') }
+    @{ type = 'report'; root = 'Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)' },
+    @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)' },
+    @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\Seremban' }
 )
+$awpExt = @('.pdf', '.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.zip', '.csv', '.msg', '.jpg', '.jpeg', '.png')
+$skipNames = @('thumbs.db', 'desktop.ini', '.ds_store')
 $cutoffUtc = [DateTimeOffset]::Parse('2026-11-01T00:00:00+08:00').UtcDateTime
+$zipLimit = 49MB
+$tmpDir = Join-Path $env:TEMP 'AuditTrackerSync'
+New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 # ---------------------------------------------------------------- helpers
 function Norm([string]$s) { return (($s.ToUpper() -replace '[^A-Z0-9]', '') -replace 'SDNBHD', '') }
 function Slug([string]$s, [int]$n) { $x = $s -replace '[^A-Za-z0-9]', ''; if ($x.Length -gt $n) { $x = $x.Substring(0, $n) }; return $x }
+
+$months = @{ JAN = 1; FEB = 2; MAR = 3; APR = 4; MAY = 5; JUN = 6; JUL = 7; AUG = 8; SEP = 9; OCT = 10; NOV = 11; DEC = 12 }
+$reNum = '(?<!\d)(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(20\d{2})(?!\d)'
+$reMon = '(?i)(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s.-]*(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s.,-]*(20\d{2})(?!\d)'
+$reSuffix = '(?i)\b(SDN\.?\s*BHD\.?|BHD\.?|BERHAD|PLT|LLP|ENTERPRISES?|LTD\.?|LIMITED|TRADING|PERTUBUHAN|KOPERASI|PERSATUAN)(?![A-Za-z])'
+$reGeneric = '(?i)^(archive|archieve|achieve|archived|draft|report|signed|backup|done|completed|old|ma|management|last year|cy|py)\b'
+
+# Finds a date such as 30.06.2026, 30/6/2026 or 30 June 2026. Returns @{ fye = 'yyyy-MM-dd'; rest = text without it }
+function Find-Date([string]$s) {
+    foreach ($re in @($reNum, $reMon)) {
+        $m = [regex]::Match($s, $re)
+        if (-not $m.Success) { continue }
+        $d = [int]$m.Groups[1].Value; $y = [int]$m.Groups[3].Value
+        $mo = if ($re -eq $reNum) { [int]$m.Groups[2].Value } else { $months[$m.Groups[2].Value.Substring(0, 3).ToUpper()] }
+        if ($mo -lt 1 -or $mo -gt 12 -or $d -lt 1 -or $d -gt 31) { continue }
+        return @{ fye = ('{0}-{1:D2}-{2:D2}' -f $y, $mo, $d); rest = $s.Remove($m.Index, $m.Length) }
+    }
+    return @{ fye = $null; rest = $s }
+}
+
+function Clean-Company([string]$s) {
+    $s = $s -replace '(?i)\bFYE\b', ' ' -replace '\s+', ' '
+    $s = $s.Trim(' ', '-', '_', ',', '.', '(', [char]0x2013)
+    if ($s.EndsWith('(')) { $s = $s.TrimEnd('(').Trim() }
+    return $s.ToUpper()
+}
+
+# Is this folder name a client folder? ("X Nine Sdn Bhd 30.06.2026" yes, "95. 02.12.2026" / "Draft report & AWP" no)
+function Client-Info([string]$seg) {
+    $d = Find-Date $seg
+    $rest = ($d.rest -replace '^\s*\d+\s*[.)]\s*', '')
+    $letters = ($rest -replace '[^A-Za-z]', '')
+    if ($rest -match $reGeneric) { return $null }
+    if ($rest -match $reSuffix -or ($d.fye -and $letters.Length -ge 3)) {
+        return @{ company = (Clean-Company $rest); fye = $d.fye }
+    }
+    return $null
+}
 
 function Parse-Name([string]$stem) {
     $fye = $null
@@ -46,20 +94,14 @@ function Parse-Name([string]$stem) {
     return @{ company = $company; fye = $fye }
 }
 
-function Sha1Hex8([string]$s) {
-    $sha = [Security.Cryptography.SHA1]::Create()
-    $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))
-    return (($bytes | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 8)
-}
-
-function Make-Id($type, $company, $fye, $stem) {
+function Make-Id($type, $company, $fye) {
     $f = if ($fye) { $fye -replace '-', '' } else { 'nodate' }
     if ($type -eq 'report') { return 'r_' + (Slug $company 40) + '_' + $f }
-    return 'a_' + (Slug $company 30) + '_' + $f + '_' + (Sha1Hex8 (Norm $stem))
+    return 'a_' + (Slug $company 40) + '_' + $f
 }
 
 function Similar([string]$a, [string]$b) {
-    # Levenshtein ratio; 0.9 or more counts as the same file saved twice with a slightly different name
+    # Levenshtein ratio; 0.9 or more counts as the same name typed slightly differently
     if ($a -eq $b) { return $true }
     $max = [Math]::Max($a.Length, $b.Length)
     if ($max -eq 0) { return $true }
@@ -77,71 +119,203 @@ function Similar([string]$a, [string]$b) {
     return (1 - $prev[$b.Length] / $max) -ge 0.9
 }
 
+# Fast recursive file listing. Folders with very long paths fall back to Get-ChildItem.
+function Get-AllFiles([string]$root) {
+    $out = New-Object System.Collections.Generic.List[IO.FileInfo]
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        try {
+            $di = New-Object IO.DirectoryInfo($dir)
+            $here1 = New-Object System.Collections.Generic.List[IO.FileInfo]
+            $subs = New-Object System.Collections.Generic.List[string]
+            foreach ($f in $di.EnumerateFiles()) { $here1.Add($f) }
+            foreach ($sub in $di.EnumerateDirectories()) {
+                if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { $subs.Add($sub.FullName) }
+            }
+            $out.AddRange($here1); foreach ($s in $subs) { $stack.Push($s) }
+        } catch [IO.PathTooLongException] {
+            Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $out.Add($_) }
+        } catch { }
+    }
+    return , $out
+}
+
+# Opens a file for reading even while Excel has it open; very long paths are copied out with robocopy first.
+function Open-Read([string]$path) {
+    try { return New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete') }
+    catch {
+        $dst = Join-Path $tmpDir 'long'
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        $name = [IO.Path]::GetFileName($path); $src = $path.Substring(0, $path.Length - $name.Length - 1)
+        & robocopy.exe $src $dst $name /R:1 /W:1 /NJH /NJS /NFL /NDL /NP | Out-Null
+        $copy = Join-Path $dst $name
+        if (-not (Test-Path -LiteralPath $copy)) { throw }
+        return New-Object IO.FileStream($copy, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 65536, [IO.FileOptions]::DeleteOnClose)
+    }
+}
+
+# ZIP of a client folder. $recentOnly = only files saved since 1 Nov 2026. Returns number of files inside.
+function Build-Zip([string]$dir, [string]$top, [string]$zipPath, [bool]$recentOnly) {
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+    $fs = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew)
+    $zip = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
+    $n = 0; $skipped = 0
+    try {
+        foreach ($f in (Get-AllFiles $dir)) {
+            if ($f.Name.StartsWith('~$') -or $skipNames -contains $f.Name.ToLower() -or $f.Extension -in @('.tmp', '.lnk')) { continue }
+            if ($recentOnly -and $f.LastWriteTimeUtc -lt $cutoffUtc) { continue }
+            $inner = $top + '/' + ($f.FullName.Substring($dir.Length).TrimStart('\') -replace '\\', '/')
+            try {
+                $in = Open-Read $f.FullName
+                try {
+                    $e = $zip.CreateEntry($inner, [IO.Compression.CompressionLevel]::Optimal)
+                    $e.LastWriteTime = [DateTimeOffset]$f.LastWriteTime
+                    $out = $e.Open(); try { $in.CopyTo($out) } finally { $out.Dispose() }
+                    $n++
+                } finally { $in.Dispose() }
+            } catch { $skipped++; Log "  could not read, left out of ZIP: $inner" }
+        }
+    } finally { $zip.Dispose(); $fs.Dispose() }
+    return $n
+}
+
+function Send-File($meta, [byte[]]$bytes) {
+    $metaB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($meta | ConvertTo-Json -Compress)))
+    return Invoke-RestMethod -Method Post -Uri ($url + '?action=upload') -Headers @{ 'x-ingest-token' = $token; 'x-meta' = $metaB64 } `
+        -Body $bytes -ContentType 'application/octet-stream' -TimeoutSec 900
+}
+
+function To-Utc($v) {
+    if ($v -is [datetime]) { return $v.ToUniversalTime() }
+    return [DateTimeOffset]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
 # ---------------------------------------------------------------- scan
 Log '--- sync started'
-$files = New-Object System.Collections.Generic.List[object]
+try {
+$reports = New-Object System.Collections.Generic.List[object]
+$awpFiles = New-Object System.Collections.Generic.List[object]
 foreach ($src in $sources) {
     if (-not (Test-Path -LiteralPath $src.root)) { Log "WARNING: folder not found, skipped: $($src.root)"; continue }
-    Get-ChildItem -LiteralPath $src.root -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-        $ext = $_.Extension.ToLower()
-        if ($src.ext -notcontains $ext -or $_.Name.StartsWith('~$') -or $_.LastWriteTimeUtc -lt $cutoffUtc) { return }
-        $rel = $_.FullName.Substring($src.root.Length).TrimStart('\') -replace '\\', '/'
-        $stem = [IO.Path]::GetFileNameWithoutExtension($_.Name)
-        $p = Parse-Name $stem
-        $top = ($rel -split '/')[0]
-        $fy = [regex]::Match($top, '(20\d{2})')
-        $fyFolder = if ($fy.Success -and ($rel -match '/')) { $fy.Groups[1].Value } elseif ($p.fye) { $p.fye.Substring(0, 4) } else { '' }
-        $key = if ($src.type -eq 'report') { Norm $p.company } else { Norm $stem }
-        $files.Add([pscustomobject]@{
-            type = $src.type; root = $src.root; path = $_.FullName; rel = $rel; name = $_.Name; stem = $stem; ext = $ext
-            mtime = $_.LastWriteTimeUtc; company = $p.company; fye = $p.fye; fy_folder = $fyFolder; key = $key; size = $_.Length
-        })
+    Log "Scanning $($src.root) ..."
+    $t0 = Get-Date
+    $all = Get-AllFiles $src.root
+    $recent = 0
+    foreach ($fi in $all) {
+        if ($fi.LastWriteTimeUtc -lt $cutoffUtc -or $fi.Name.StartsWith('~$')) { continue }
+        $ext = $fi.Extension.ToLower()
+        $rel = $fi.FullName.Substring($src.root.Length).TrimStart('\') -replace '\\', '/'
+        $stem = [IO.Path]::GetFileNameWithoutExtension($fi.Name)
+        if ($src.type -eq 'report') {
+            if ($ext -ne '.pdf') { continue }
+            $p = Parse-Name $stem
+            $top = ($rel -split '/')[0]
+            $fy = [regex]::Match($top, '(20\d{2})')
+            $fyFolder = if ($fy.Success -and ($rel -match '/')) { $fy.Groups[1].Value } elseif ($p.fye) { $p.fye.Substring(0, 4) } else { '' }
+            $reports.Add([pscustomobject]@{ path = $fi.FullName; rel = $rel; name = $fi.Name; ext = $ext; mtime = $fi.LastWriteTimeUtc
+                company = $p.company; fye = $p.fye; fy_folder = $fyFolder; key = (Norm $p.company); size = $fi.Length; root = $src.root })
+        } else {
+            if ($awpExt -notcontains $ext) { continue }
+            $awpFiles.Add([pscustomobject]@{ root = $src.root; rel = $rel; stem = $stem; mtime = $fi.LastWriteTimeUtc })
+        }
+        $recent++
     }
+    Log ("  {0:N0} files checked in {1:N0} s, {2} saved since 1 Nov 2026" -f $all.Count, ((Get-Date) - $t0).TotalSeconds, $recent)
+    $all = $null
 }
 
-# latest version only
-$groups = New-Object System.Collections.Generic.List[object]
-foreach ($f in ($files | Sort-Object mtime -Descending)) {
-    $found = $false
-    foreach ($g in $groups) {
-        if ($g.type -eq $f.type -and $g.fye -eq $f.fye -and (Similar $g.key $f.key)) { $found = $true; break }
-    }
-    if (-not $found) { $groups.Add($f) }
+# reports: latest version per company + FYE
+$items = New-Object System.Collections.Generic.List[object]
+foreach ($f in ($reports | Sort-Object mtime -Descending)) {
+    $dup = $false
+    foreach ($g in $items) { if ($g.fye -eq $f.fye -and (Similar $g.key $f.key)) { $dup = $true; break } }
+    if (-not $dup) { $f | Add-Member type 'report'; $items.Add($f) }
 }
-$nr = @($groups | Where-Object { $_.type -eq 'report' }).Count
-Log ("Found {0} audit reports and {1} AWPs saved since 1 Nov 2026 (latest version each)." -f $nr, ($groups.Count - $nr))
+$nr = $items.Count
+
+# AWPs: group recently saved files by client folder
+$folders = @{}
+foreach ($f in $awpFiles) {
+    $segs = $f.rel -split '/'
+    $k = -1; $info = $null
+    for ($i = 0; $i -lt $segs.Length - 1; $i++) { $info = Client-Info $segs[$i]; if ($info) { $k = $i; break } }
+    if ($k -lt 0) {
+        if ($segs.Length -lt 2) { continue }            # loose file at the top of the AWP folder
+        $k = [Math]::Min(2, $segs.Length - 2)           # no client-looking folder: use the 3rd level (or the parent)
+        $info = @{ company = (Clean-Company (Find-Date $segs[$k]).rest); fye = (Find-Date $segs[$k]).fye }
+        if (-not $info.company -or $segs[$k] -match $reGeneric) { continue }   # e.g. a loose "Report" folder
+    }
+    $crel = ($segs[0..$k] -join '/')
+    $fk = $f.root + '|' + $crel.ToUpper()
+    if (-not $folders.ContainsKey($fk)) {
+        $folders[$fk] = [pscustomobject]@{ root = $f.root; crel = $crel; top = $segs[$k]; company = $info.company; fye = $info.fye
+            mtime = $f.mtime; fyes = @{} }
+    }
+    $g = $folders[$fk]
+    if ($f.mtime -gt $g.mtime) { $g.mtime = $f.mtime }
+    if (-not $g.fye) { $d = (Find-Date $f.stem).fye; if ($d) { $g.fyes[$d] = 1 + [int]$g.fyes[$d] } }
+}
+foreach ($g in $folders.Values) {
+    if (-not $g.fye -and $g.fyes.Count) { $g.fye = ($g.fyes.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key }
+}
+# same client + FYE in two places (e.g. moved to Archive): keep the most recently saved folder
+$awps = New-Object System.Collections.Generic.List[object]
+foreach ($g in ($folders.Values | Sort-Object mtime -Descending)) {
+    $key = Norm $g.company
+    $dup = $false
+    foreach ($h in $awps) { if ($h.fye -eq $g.fye -and (Similar $h.key $key)) { $dup = $true; break } }
+    if (-not $dup) { $g | Add-Member key $key; $g | Add-Member type 'awp'; $awps.Add($g) }
+}
+Log ("Found {0} audit reports and {1} AWP client folders saved since 1 Nov 2026." -f $nr, $awps.Count)
 
 # ---------------------------------------------------------------- compare and upload
-$hdr = @{ 'x-ingest-token' = $token }
 $state = @{}
-foreach ($r in (Invoke-RestMethod -Method Post -Uri ($url + '?action=state') -Headers $hdr -TimeoutSec 120)) { $state[$r.id] = $r }
+foreach ($r in (Invoke-RestMethod -Method Post -Uri ($url + '?action=state') -Headers @{ 'x-ingest-token' = $token } -TimeoutSec 120)) { $state[$r.id] = $r }
 
 $added = 0; $replaced = 0; $same = 0; $handled = 0; $failed = 0
-foreach ($f in $groups) {
-    $id = Make-Id $f.type $f.company $f.fye $f.stem
+foreach ($f in @($items) + @($awps)) {
+    $id = Make-Id $f.type $f.company $f.fye
     $cur = $state[$id]
     if ($cur -and $cur.status -ne 'pending') { $handled++; continue }
-    if ($cur -and $cur.has_file -and $cur.saved_at) {
-        $savedUtc = [DateTimeOffset]::Parse($cur.saved_at).UtcDateTime
-        if ($savedUtc.AddSeconds(1) -ge $f.mtime) { $same++; continue }
-    }
-    if ($f.size -gt 50MB) { Log "SKIPPED (over 50 MB): $($f.rel)"; $failed++; continue }
-    $meta = [ordered]@{
-        id = $id; doc_type = $f.type; company = $f.company; fye = $f.fye; fy_folder = $f.fy_folder
-        saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $f.name; source_path = $f.rel
-        source_root = $f.root; ext = $f.ext
-    }
-    $metaB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($meta | ConvertTo-Json -Compress)))
+    if ($cur -and $cur.has_file -and $cur.saved_at -and (To-Utc $cur.saved_at).AddSeconds(1) -ge $f.mtime) { $same++; continue }
+    $label = if ($f.type -eq 'awp') { $f.crel } else { $f.rel }
     try {
-        $bytes = [IO.File]::ReadAllBytes($f.path)
-        $res = Invoke-RestMethod -Method Post -Uri ($url + '?action=upload') -Headers @{ 'x-ingest-token' = $token; 'x-meta' = $metaB64 } `
-            -Body $bytes -ContentType 'application/octet-stream' -TimeoutSec 600
+        if ($f.type -eq 'report') {
+            if ($f.size -gt $zipLimit) { Log "SKIPPED (over 50 MB): $label"; $failed++; continue }
+            $in = Open-Read $f.path
+            try { $ms = New-Object IO.MemoryStream; $in.CopyTo($ms); $bytes = $ms.ToArray() } finally { $in.Dispose() }
+            $meta = [ordered]@{ id = $id; doc_type = 'report'; company = $f.company; fye = $f.fye; fy_folder = $f.fy_folder
+                saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $f.name; source_path = $f.rel; source_root = $f.root; ext = '.pdf' }
+        } else {
+            $zipPath = Join-Path $tmpDir ($id + '.zip')
+            $dir = Join-Path $f.root ($f.crel -replace '/', '\')
+            $n = Build-Zip $dir $f.top $zipPath $false
+            $note = ''
+            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) {
+                $n = Build-Zip $dir $f.top $zipPath $true
+                $note = ' (whole folder is over 50 MB, so only files saved since 1 Nov 2026 are in the ZIP)'
+            }
+            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 50 MB even with recent files only): $label"; $failed++; Remove-Item -LiteralPath $zipPath -Force; continue }
+            if ($n -eq 0) { Log "SKIPPED (no readable files): $label"; $failed++; continue }
+            $bytes = [IO.File]::ReadAllBytes($zipPath); Remove-Item -LiteralPath $zipPath -Force
+            $fileName = (($f.top -replace '[\\/:*?"<>|]', '_').Trim()) + '.zip'
+            $meta = [ordered]@{ id = $id; doc_type = 'awp'; company = $f.company; fye = $f.fye; fy_folder = $(if ($f.fye) { $f.fye.Substring(0, 4) } else { '' })
+                saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $fileName; source_path = $f.crel; source_root = $f.root; ext = '.zip' }
+            $label = "$label  [$n files, $([Math]::Round($bytes.Length / 1MB, 1)) MB]$note"
+        }
+        $res = Send-File $meta $bytes
         if ($res.skipped) { $handled++ }
-        elseif ($cur -and -not $cur.has_file) { $added++; Log "attached $($f.type): $($f.company)  FYE $($f.fye)  ($($f.rel))" }
-        elseif ($cur) { $replaced++; Log "updated $($f.type): $($f.company)  FYE $($f.fye)  ($($f.rel))" }
-        else { $added++; Log "added $($f.type): $($f.company)  FYE $($f.fye)  ($($f.rel))" }
+        elseif ($cur -and -not $cur.has_file) { $added++; Log "attached $($f.type): $($f.company)  FYE $($f.fye)  ($label)" }
+        elseif ($cur) { $replaced++; Log "updated $($f.type): $($f.company)  FYE $($f.fye)  ($label)" }
+        else { $added++; Log "added $($f.type): $($f.company)  FYE $($f.fye)  ($label)" }
     } catch {
-        $failed++; Log "FAILED: $($f.rel)  $($_.Exception.Message)"
+        $failed++; Log "FAILED: $label  $($_.Exception.Message)"
     }
 }
 Log ("Done. Added/attached {0}, updated {1}, unchanged {2}, already handled {3}, failed {4}." -f $added, $replaced, $same, $handled, $failed)
+} catch {
+    Log ("ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
+    exit 1
+}

@@ -302,14 +302,31 @@ function parseName(stem) {
   if (!company) company = stem.toUpperCase();
   return { company, fye };
 }
-async function sha1hex8(s) {
-  const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s));
-  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 8);
+const MONTHS = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+const RE_NUM = /(?<!\d)(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(20\d{2})(?!\d)/;
+const RE_MON = /(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s.-]*(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s.,-]*(20\d{2})(?!\d)/i;
+const RE_SUFFIX = /\b(SDN\.?\s*BHD\.?|BHD\.?|BERHAD|PLT|LLP|ENTERPRISES?|LTD\.?|LIMITED|TRADING|PERTUBUHAN|KOPERASI|PERSATUAN)(?![A-Za-z])/i;
+const RE_GENERIC = /^(archive|archieve|achieve|archived|draft|report|signed|backup|done|completed|old|ma|management|last year|cy|py)\b/i;
+const SKIP_NAMES = ['thumbs.db', 'desktop.ini', '.ds_store'];
+function findDate(s) {
+  for (const re of [RE_NUM, RE_MON]) {
+    const m = s.match(re); if (!m) continue;
+    const d = +m[1], y = +m[3], mo = re === RE_NUM ? +m[2] : MONTHS[m[2].slice(0, 3).toUpperCase()];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) continue;
+    return { fye: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, rest: s.slice(0, m.index) + s.slice(m.index + m[0].length) };
+  }
+  return { fye: null, rest: s };
 }
-async function makeId(type, company, fye, stem) {
-  const f = fye ? fye.replace(/-/g, '') : 'nodate';
-  if (type === 'report') return 'r_' + slug(company, 40) + '_' + f;
-  return 'a_' + slug(company, 30) + '_' + f + '_' + await sha1hex8(normKey(stem));
+const cleanCompany = (s) => s.replace(/\bFYE\b/gi, ' ').replace(/\s+/g, ' ').replace(/^[\s\-_,.(–]+|[\s\-_,.(–]+$/g, '').toUpperCase();
+function clientInfo(seg) {
+  const d = findDate(seg);
+  const rest = d.rest.replace(/^\s*\d+\s*[.)]\s*/, '');
+  if (RE_GENERIC.test(rest)) return null;
+  if (RE_SUFFIX.test(rest) || (d.fye && rest.replace(/[^A-Za-z]/g, '').length >= 3)) return { company: cleanCompany(rest), fye: d.fye };
+  return null;
+}
+function makeId(type, company, fye) {
+  return (type === 'report' ? 'r_' : 'a_') + slug(company, 40) + '_' + (fye ? fye.replace(/-/g, '') : 'nodate');
 }
 function similar(a, b) {
   if (a === b) return true;
@@ -325,27 +342,46 @@ function similar(a, b) {
   return 1 - prev[b.length] / max >= 0.9;
 }
 
-async function walk(dir, prefix, s, out, counter) {
+async function walk(dir, prefix, s, out, counter, all) {
   for await (const [name, h] of dir.entries()) {
     if (S.cancel) return;
-    if (h.kind === 'directory') { await walk(h, prefix + name + '/', s, out, counter); continue; }
+    if (h.kind === 'directory') { await walk(h, prefix + name + '/', s, out, counter, all); continue; }
+    if (name.startsWith('~$') || SKIP_NAMES.includes(name.toLowerCase())) continue;
     const dot = name.lastIndexOf('.');
     const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
-    if (!s.exts.includes(ext) || name.startsWith('~$')) continue;
+    if (!all && !s.exts.includes(ext)) continue;
     counter.n++;
     if (counter.n % 50 === 0) { S.status = `Scanning ${s.label}… ${counter.n.toLocaleString()} files checked`; renderSync(); }
     let file;
     try { file = await h.getFile(); } catch { continue; }
-    if (file.lastModified < CUTOFF_MS) continue;
-    const rel = prefix + name;
-    const stem = dot >= 0 ? name.slice(0, dot) : name;
-    const p = parseName(stem);
-    const top = rel.split('/')[0];
-    const fy = top.match(/(20\d{2})/);
-    out.push({ s, file, rel, name, stem, ext, mtime: file.lastModified, company: p.company, fye: p.fye,
-      fy_folder: fy && rel.includes('/') ? fy[1] : (p.fye ? p.fye.slice(0, 4) : ''),
-      key: s.type === 'report' ? normKey(p.company) : normKey(stem) });
+    if (!all && file.lastModified < CUTOFF_MS) continue;
+    out.push({ s, file, rel: prefix + name, name, stem: dot >= 0 ? name.slice(0, dot) : name, ext, mtime: file.lastModified });
   }
+}
+
+let jszipReady;
+function loadJSZip() {
+  if (window.JSZip) return Promise.resolve();
+  return jszipReady ||= new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js';
+    sc.onload = res; sc.onerror = () => rej(new Error('Could not load the ZIP tool.')); document.head.append(sc);
+  });
+}
+async function zipFolder(f, recentOnly) {
+  let dir = S.handles[f.s.key];
+  for (const part of f.crel.split('/')) dir = await dir.getDirectoryHandle(part);
+  const files = [];
+  await walk(dir, f.top + '/', f.s, files, { n: 0 }, true);
+  const zip = new JSZip();
+  let n = 0;
+  for (const x of files) {
+    if (recentOnly && x.mtime < CUTOFF_MS) continue;
+    if (['.tmp', '.lnk'].includes(x.ext)) continue;
+    zip.file(x.rel, x.file, { date: new Date(x.mtime) }); n++;
+  }
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  return { blob, n };
 }
 
 async function runSync() {
@@ -354,21 +390,56 @@ async function runSync() {
   if (!ready.length) { S.status = 'Choose at least one folder first.'; renderSync(); return; }
   S.running = true; S.cancel = false; S.log = []; renderSync();
   const log = (t) => { S.log.unshift(t); if (S.log.length > 200) S.log.pop(); };
+  const LIMIT = 49 * 1024 * 1024;
   try {
     const found = [];
     const counter = { n: 0 };
-    for (const s of ready) await walk(S.handles[s.key], '', s, found, counter);
+    for (const s of ready) await walk(S.handles[s.key], '', s, found, counter, false);
     if (S.cancel) throw new Error('Sync cancelled.');
     found.sort((a, b) => b.mtime - a.mtime);
+
+    // audit reports: latest PDF per company + FYE
     const latest = [];
-    for (const f of found) if (!latest.some((g) => g.s.type === f.s.type && g.fye === f.fye && similar(g.key, f.key))) latest.push(f);
+    for (const f of found.filter((x) => x.s.type === 'report')) {
+      const p = parseName(f.stem);
+      const top = f.rel.split('/')[0], fy = top.match(/(20\d{2})/);
+      Object.assign(f, { type: 'report', company: p.company, fye: p.fye, key: normKey(p.company),
+        fy_folder: fy && f.rel.includes('/') ? fy[1] : (p.fye ? p.fye.slice(0, 4) : '') });
+      if (!latest.some((g) => g.fye === f.fye && similar(g.key, f.key))) latest.push(f);
+    }
+    const nr = latest.length;
+
+    // AWPs: one item per client folder
+    const folders = new Map();
+    for (const f of found.filter((x) => x.s.type === 'awp')) {
+      const segs = f.rel.split('/');
+      let k = -1, info = null;
+      for (let i = 0; i < segs.length - 1; i++) { info = clientInfo(segs[i]); if (info) { k = i; break; } }
+      if (k < 0) {
+        if (segs.length < 2) continue;
+        k = Math.min(2, segs.length - 2);
+        const d = findDate(segs[k]);
+        info = { company: cleanCompany(d.rest), fye: d.fye };
+        if (!info.company || RE_GENERIC.test(segs[k])) continue;
+      }
+      const crel = segs.slice(0, k + 1).join('/');
+      const fk = f.s.key + '|' + crel.toUpperCase();
+      if (!folders.has(fk)) folders.set(fk, { s: f.s, type: 'awp', crel, top: segs[k], company: info.company, fye: info.fye, mtime: f.mtime, fyes: {} });
+      const g = folders.get(fk);
+      if (f.mtime > g.mtime) g.mtime = f.mtime;
+      if (!g.fye) { const d = findDate(f.stem).fye; if (d) g.fyes[d] = (g.fyes[d] || 0) + 1; }
+    }
+    const groups = [...folders.values()];
+    for (const g of groups) if (!g.fye) { const e = Object.entries(g.fyes).sort((a, b) => b[1] - a[1])[0]; if (e) g.fye = e[0]; }
+    groups.sort((a, b) => b.mtime - a.mtime);
+    for (const g of groups) { g.key = normKey(g.company); if (!latest.some((h) => h.type === 'awp' && h.fye === g.fye && similar(h.key, g.key))) latest.push(g); }
 
     S.status = 'Comparing with the tracker…'; renderSync();
     const state = new Map((await call('admin_state')).map((r) => [r.id, r]));
     const todo = [];
     let same = 0, handled = 0;
     for (const f of latest) {
-      f.id = await makeId(f.s.type, f.company, f.fye, f.stem);
+      f.id = makeId(f.type, f.company, f.fye);
       const cur = state.get(f.id);
       if (cur && cur.status !== 'pending') { handled++; continue; }
       if (cur && cur.has_file && cur.saved_at && Date.parse(cur.saved_at) + 1000 >= f.mtime) { same++; continue; }
@@ -377,28 +448,44 @@ async function runSync() {
 
     const { data: { session } } = await sb.auth.getSession();
     if (!session) throw new Error('Your CCTaxLab session has ended. Please sign in again.');
+    if (todo.some((f) => f.type === 'awp')) await loadJSZip();
     let added = 0, updated = 0, failed = 0;
     for (let i = 0; i < todo.length; i++) {
       if (S.cancel) { log('Cancelled.'); break; }
       const f = todo[i];
       S.status = `Uploading ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
-      if (f.file.size > 50 * 1024 * 1024) { failed++; log(`Skipped (over 50 MB): ${f.rel}`); continue; }
-      const meta = { id: f.id, doc_type: f.s.type, company: f.company, fye: f.fye, fy_folder: f.fy_folder,
-        saved_at: new Date(f.mtime).toISOString(), file_name: f.name, source_path: f.rel, source_root: f.s.path, ext: f.ext };
-      const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(meta))));
+      let body, meta, label;
       try {
+        if (f.type === 'report') {
+          label = f.rel;
+          if (f.file.size > LIMIT) { failed++; log(`Skipped (over 50 MB): ${f.rel}`); continue; }
+          body = f.file;
+          meta = { id: f.id, doc_type: 'report', company: f.company, fye: f.fye, fy_folder: f.fy_folder,
+            saved_at: new Date(f.mtime).toISOString(), file_name: f.name, source_path: f.rel, source_root: f.s.path, ext: '.pdf' };
+        } else {
+          label = f.crel;
+          S.status = `Zipping ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
+          let z = await zipFolder(f, false);
+          if (z.blob.size > LIMIT) z = await zipFolder(f, true);
+          if (z.blob.size > LIMIT) { failed++; log(`Skipped (ZIP over 50 MB): ${f.crel}`); continue; }
+          if (!z.n) { failed++; log(`Skipped (no files): ${f.crel}`); continue; }
+          body = z.blob;
+          meta = { id: f.id, doc_type: 'awp', company: f.company, fye: f.fye, fy_folder: f.fye ? f.fye.slice(0, 4) : '',
+            saved_at: new Date(f.mtime).toISOString(), file_name: f.top.replace(/[\\/:*?"<>|]/g, '_').trim() + '.zip',
+            source_path: f.crel, source_root: f.s.path, ext: '.zip' };
+        }
+        const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(meta))));
         const headers = { 'x-cct-token': session.access_token, 'x-meta': b64, 'Content-Type': 'application/octet-stream' };
         if (FN_KEY) { headers.apikey = FN_KEY; headers.Authorization = 'Bearer ' + FN_KEY; }
-        const res = await fetch(FN_URL + '?action=admin_upload', { method: 'POST', headers, body: f.file });
+        const res = await fetch(FN_URL + '?action=admin_upload', { method: 'POST', headers, body });
         const out = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(out.error || ('HTTP ' + res.status));
         if (out.skipped) handled++;
-        else if (out.replaced) { updated++; log(`Updated ${typeName(f.s.type)}: ${f.company} (${f.rel})`); }
-        else { added++; log(`${out.attached ? 'Attached' : 'Added'} ${typeName(f.s.type)}: ${f.company} (${f.rel})`); }
-      } catch (e) { failed++; log(`Failed: ${f.rel} – ${e.message}`); }
+        else if (out.replaced) { updated++; log(`Updated ${typeName(f.type)}: ${f.company} (${label})`); }
+        else { added++; log(`${out.attached ? 'Attached' : 'Added'} ${typeName(f.type)}: ${f.company} (${label})`); }
+      } catch (e) { failed++; log(`Failed: ${label} – ${e.message}`); }
     }
-    const nr = latest.filter((f) => f.s.type === 'report').length;
-    S.status = `Done. Found ${nr} audit reports and ${latest.length - nr} AWPs since 1 Nov 2026. ` +
+    S.status = `Done. Found ${nr} audit reports and ${latest.length - nr} AWP client folders since 1 Nov 2026. ` +
       `Added/attached ${added}, updated ${updated}, unchanged ${same}, already handled ${handled}` + (failed ? `, failed ${failed}` : '') + '.';
   } catch (e) {
     S.status = e.message || 'Sync failed.';
