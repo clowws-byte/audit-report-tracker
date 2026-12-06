@@ -53,10 +53,26 @@ MIME = {".pdf": "application/pdf",
         ".zip": "application/zip"}
 
 
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.env")
+
+
+def load_settings():
+    """Read KEY=value lines from settings.env next to this script (never commit that file)."""
+    if not os.path.isfile(SETTINGS_FILE):
+        return
+    with open(SETTINGS_FILE, encoding="utf-8-sig") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
 def env(name):
     v = os.environ.get(name, "").strip()
     if not v:
-        sys.exit(f"Set the {name} environment variable first.")
+        sys.exit(f"{name} is missing. Put it in {SETTINGS_FILE} (see settings.example.env).")
     return v
 
 
@@ -152,6 +168,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    load_settings()
+    print(f"--- {dt.datetime.now():%Y-%m-%d %H:%M} sync started")
     url = env("SUPABASE_URL").rstrip("/")
     key = env("SUPABASE_SERVICE_ROLE_KEY")
 
