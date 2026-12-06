@@ -5,60 +5,71 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Audit Report and AWP Tracker · CCTaxLab</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{
-  --bg:#e7ecf3;--bg-b:#dbe2ec;--ink:#0b1626;--muted:#475569;--dim:#7b8799;
-  --panel:rgba(255,255,255,.86);--line:#d3dce8;--line2:#c2cfdf;--soft:#edf2f8;
-  --acc:#0284c7;--acc2:#0369a1;--acc-rgb:2,132,199;--red:#dc2626;--amber:#a16207;--teal:#0f766e;
-  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--head:"Space Grotesk","Plus Jakarta Sans",sans-serif;
+  --bg:#ffffff;--ink:#111827;--muted:#6b7280;--dim:#9ca3af;
+  --line:#eef0f3;--line2:#e5e7eb;--soft:#f9fafb;
+  --acc:#111827;--blue:#2563eb;--red:#dc2626;--amber:#b45309;--teal:#047857;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;font-family:"Plus Jakarta Sans",system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);background:linear-gradient(180deg,var(--bg),var(--bg-b));background-attachment:fixed;min-height:100vh;-webkit-font-smoothing:antialiased}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);min-height:100vh;-webkit-font-smoothing:antialiased;font-size:14px}
 button,input{font-family:inherit}
-.wrap{max-width:none;margin:0;padding:22px clamp(16px,2.5vw,40px) 60px}
-header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--line)}
-.brand h1{margin:0;font-family:var(--head);font-size:22px;letter-spacing:-.2px}
-.brand .sub{margin:2px 0 0;font-size:12px;color:var(--acc2);font-weight:600;letter-spacing:1.2px;text-transform:uppercase}
+.wrap{max-width:none;margin:0;padding:20px clamp(16px,3vw,48px) 60px}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line2)}
+.brand h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.3px}
+.brand .sub{margin:3px 0 0;font-size:12px;color:var(--muted);font-weight:500}
 .who{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
-.who b{color:var(--ink)}
-.back,.ghost{display:inline-flex;align-items:center;gap:6px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;border:1px solid var(--line2);padding:7px 12px;border-radius:8px;background:transparent;cursor:pointer}
-.back:hover,.ghost:hover{color:var(--ink);border-color:var(--muted)}
-.hero{margin:22px 0 14px}
-.hero h2{margin:0;font-family:var(--head);font-size:26px}
+.who b{color:var(--ink);font-weight:600}
+.back,.ghost{display:inline-flex;align-items:center;gap:6px;color:var(--ink);text-decoration:none;font-size:13px;font-weight:500;border:1px solid var(--line2);padding:6px 12px;border-radius:6px;background:#fff;cursor:pointer}
+.back:hover,.ghost:hover{background:var(--soft)}
+.hero{margin:26px 0 18px}
+.hero h2{margin:0;font-size:24px;font-weight:600;letter-spacing:-.4px}
 .hero p{margin:6px 0 0;color:var(--muted);font-size:14px}
-.hero p b{color:var(--ink)}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line2);margin-bottom:14px;flex-wrap:wrap}
-.tab{appearance:none;border:0;background:none;padding:10px 14px;font-size:14px;font-weight:600;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;cursor:pointer}
-.tab[aria-selected="true"]{color:var(--acc2);border-bottom-color:var(--acc)}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;backdrop-filter:blur(8px)}
-.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
-.tools input{flex:1 1 240px;min-width:0;padding:9px 12px;border:1px solid var(--line2);border-radius:10px;background:#fff;font-size:14px;color:var(--ink)}
+.hero p b{color:var(--ink);font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 22px}
+.stat{border:1px solid var(--line2);border-radius:10px;padding:14px 16px;background:#fff;text-align:left;cursor:pointer;font:inherit;color:inherit}
+.stat:hover{border-color:#d1d5db;background:var(--soft)}
+.stat .k{font-size:12px;color:var(--muted);font-weight:500}
+.stat .v{font-size:28px;font-weight:600;letter-spacing:-.5px;margin-top:6px;font-variant-numeric:tabular-nums}
+.stat .s{font-size:12px;color:var(--dim);margin-top:2px}
+.stat.warn .v{color:var(--amber)}
+.stat.ok .v{color:var(--teal)}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line2);margin-bottom:16px;flex-wrap:wrap}
+.tab{appearance:none;border:0;background:none;padding:10px 12px;font-size:13.5px;font-weight:500;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
+.card{background:#fff}
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:14px}
+.tools input{flex:1 1 260px;min-width:0;max-width:420px;padding:8px 12px;border:1px solid var(--line2);border-radius:6px;background:#fff;font-size:14px;color:var(--ink);outline:none}
+.tools input:focus{border-color:#9ca3af}
 .note{font-size:12.5px;color:var(--muted)}
-.msg{font-size:13px;color:var(--red);margin:0 0 10px}
+.msg{font-size:13px;color:var(--red);margin:0 0 12px}
 .msg.ok{color:var(--teal)}
-.tablebox{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
-th{text-align:left;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line2);padding:8px;white-space:nowrap;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
-td{border-bottom:1px solid var(--line);padding:8px;vertical-align:middle}
+.tablebox{overflow-x:auto;border:1px solid var(--line2);border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:500;color:var(--muted);background:var(--soft);border-bottom:1px solid var(--line2);padding:10px 14px;white-space:nowrap;font-size:12px}
+td{border-bottom:1px solid var(--line);padding:11px 14px;vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:#fcfcfd}
 td.nw{white-space:nowrap}
-td.muted{color:var(--dim)}
+td.muted{color:var(--dim);text-align:center;padding:28px 14px}
+td .note{margin-top:2px}
 .acts{display:flex;gap:6px;flex-wrap:wrap}
-.btn{appearance:none;border:0;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:700;color:#fff;background:linear-gradient(135deg,var(--acc2),var(--acc));cursor:pointer;white-space:nowrap}
-.btn.alt{background:transparent;color:var(--muted);border:1px solid var(--line2)}
-.btn.warn{background:transparent;color:var(--amber);border:1px solid var(--amber)}
-.btn:disabled{opacity:.5;cursor:default}
-.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700}
-.pill.dl{background:rgba(15,118,110,.12);color:var(--teal)}
-.pill.nc{background:rgba(161,98,7,.12);color:var(--amber)}
-.gate{max-width:420px;margin:60px auto;text-align:center}
-.gate h3{font-family:var(--head);margin:0 0 8px}
+.btn{appearance:none;border:1px solid var(--acc);border-radius:6px;padding:5px 12px;font-size:12.5px;font-weight:500;color:#fff;background:var(--acc);cursor:pointer;white-space:nowrap}
+.btn:hover{opacity:.88}
+.btn.alt{background:#fff;color:var(--ink);border-color:var(--line2)}
+.btn.alt:hover{background:var(--soft);opacity:1}
+.btn.warn{background:#fff;color:var(--amber);border-color:var(--amber)}
+.btn:disabled{opacity:.45;cursor:default}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:500}
+.pill.dl{background:#ecfdf5;color:var(--teal)}
+.pill.nc{background:#fffbeb;color:var(--amber)}
+.gate{max-width:440px;margin:80px auto;text-align:center;border:1px solid var(--line2);border-radius:12px;padding:28px}
+.gate h3{margin:0 0 8px;font-size:18px;font-weight:600}
 .gate p{color:var(--muted);font-size:14px}
-.gate form{display:grid;gap:10px;margin-top:16px;text-align:left}
-.gate input{padding:10px 12px;border:1px solid var(--line2);border-radius:10px;font-size:14px}
-.gate .btn{padding:11px 16px;font-size:14px}
 </style>
 </head>
 <body>
@@ -283,11 +294,19 @@ function render() {
     });
   }
 
-  const pendR = counts.page1, pendA = counts.page2;
+  const go = (id) => () => { tab = id; q = ''; msg = ''; history.replaceState(null, '', '#' + id); render(); };
+  const nc = rows.filter((r) => r.status === 'not_cct_client').length;
+  const dl = rows.filter((r) => r.status === 'downloaded').length;
+  const stat = (k, v, s, cls, onclick) => el('button', { class: 'stat ' + (cls || ''), type: 'button', onclick }, el('div', { class: 'k', text: k }), el('div', { class: 'v', text: String(v) }), el('div', { class: 's', text: s }));
   $('#app').replaceChildren(
     el('div', { class: 'hero' },
-      el('h2', { text: 'Audit reports & AWPs to collect' }),
-      el('p', {}, el('b', { text: String(pendR) }), ' audit reports and ', el('b', { text: String(pendA) }), ' AWPs waiting. Files saved from 1 Nov 2026, latest version only.')),
+      el('h2', { text: 'Overview' }),
+      el('p', { text: 'Files saved to the audit folders from 1 Nov 2026, latest version only.' })),
+    el('div', { class: 'stats' },
+      stat('Audit reports waiting', counts.page1, 'Page 1', counts.page1 ? 'warn' : '', go('page1')),
+      stat('AWPs waiting', counts.page2, 'Page 2', counts.page2 ? 'warn' : '', go('page2')),
+      stat('Downloaded', dl, 'Pages 3 and 4', 'ok', go('page3')),
+      stat('Not CCT Client', nc, 'Pages 3 and 4', '', go('page3'))),
     el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Pages' }, Object.keys(PAGES).map(tabBtn)),
     el('section', { class: 'card', id: tab },
       el('div', { class: 'tools' }, search, el('span', { class: 'note', text: note })),
