@@ -34,6 +34,8 @@ create index if not exists audit_reports_status_idx on public.audit_reports (sta
 -- The edge function uses the service role.
 alter table public.audit_reports enable row level security;
 revoke all on public.audit_reports from anon, authenticated;
+-- New projects do not grant table access to service_role by default; the edge function and sync script need it.
+grant select, insert, update, delete on public.audit_reports to service_role;
 
 create or replace function public.audit_reports_touch() returns trigger
 language plpgsql set search_path = '' as $$
