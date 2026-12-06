@@ -275,7 +275,10 @@ $state = @{}
 foreach ($r in (Invoke-RestMethod -Method Post -Uri ($url + '?action=state') -Headers @{ 'x-ingest-token' = $token } -TimeoutSec 120)) { $state[$r.id] = $r }
 
 $added = 0; $replaced = 0; $same = 0; $handled = 0; $failed = 0
-foreach ($f in @($items) + @($awps)) {
+$todo = New-Object System.Collections.Generic.List[object]
+foreach ($x in $items) { $todo.Add($x) }
+foreach ($x in $awps) { $todo.Add($x) }
+foreach ($f in $todo) {
     $id = Make-Id $f.type $f.company $f.fye
     $cur = $state[$id]
     if ($cur -and $cur.status -ne 'pending') { $handled++; continue }
