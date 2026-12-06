@@ -52,3 +52,13 @@ create trigger audit_reports_touch before update on public.audit_reports
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('audit-reports', 'audit-reports', false, 52428800, array['application/pdf'])
 on conflict (id) do nothing;
+
+-- 6 Dec 2026: audit working papers (AWPs) alongside final audit reports.
+alter table public.audit_reports
+  add column if not exists doc_type text not null default 'report'
+    check (doc_type in ('report', 'awp')),
+  add column if not exists source_root text;
+drop index if exists audit_reports_status_idx;
+create index if not exists audit_reports_type_status_idx on public.audit_reports (doc_type, status, saved_at desc);
+-- AWPs may be Excel, Word, PDF or ZIP: allow any file type in the private bucket.
+update storage.buckets set allowed_mime_types = null where id = 'audit-reports';

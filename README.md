@@ -3,8 +3,12 @@
 Tracks final audit reports saved to
 `Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)` from 1 Nov 2026 onward.
 
-- **Page 1 · To download** – Saved on, Company, FYE, Folder, with **Download** and **Not CCT Client**.
-- **Page 2 · Record** – what was done, by whom (CCTaxLab login) and when.
+- **Page 1 · Audit Report** and **Page 2 · Audit AWP** – Saved on, Company, FYE, Folder, with **Download** and **Not CCT Client**.
+- **Page 3 · Downloaded Audit Report** and **Page 4 · Downloaded Audit AWP** – what was done, by whom (CCTaxLab login) and when; admins can Restore.
+
+Sources (see `SOURCES` in `scripts/sync_reports.py`):
+- Audit reports (PDF): `Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)`
+- Audit AWPs (PDF, Excel, Word, ZIP): `Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)` and `Z:\HQ\SharingFromAudit\Seremban`
 - Either action deletes the PDF from storage once it is recorded.
 
 Staff sign in to the **CCTaxLab portal** first; this page reuses that sign-in (same address, clowws-byte.github.io), like the June FYE pipeline. It opens from the *HQ Audit Report Tracker* tile in CCT TrackWise. Only approved CCTaxLab staff

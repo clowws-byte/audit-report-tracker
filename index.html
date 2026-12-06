@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Final Audit Report Downloads · CCTaxLab</title>
+<title>Audit Report &amp; AWP Downloads · CCTaxLab</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -65,7 +65,7 @@ td.muted{color:var(--dim)}
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Final Audit Report Downloads</h1>
+      <h1>Audit Report &amp; AWP Downloads</h1>
       <p class="sub">CCTaxLab · Cheng &amp; Co Taxation</p>
     </div>
     <div class="who" id="who" hidden>
@@ -105,8 +105,18 @@ const fmtDay = (s) => s ? new Date(String(s).slice(0, 10) + 'T00:00:00Z').toLoca
 const fmtTime = (s) => s ? new Date(s).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const fmtSaved = (s) => s ? new Date(s).toLocaleString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
 
+const PAGES = {
+  page1: { n: 1, label: 'Audit Report', type: 'report', done: false },
+  page2: { n: 2, label: 'Audit AWP', type: 'awp', done: false },
+  page3: { n: 3, label: 'Downloaded Audit Report', type: 'report', done: true },
+  page4: { n: 4, label: 'Downloaded Audit AWP', type: 'awp', done: true },
+};
+const typeName = (t) => t === 'awp' ? 'AWP' : 'report';
+const pageFor = (type, done) => Object.keys(PAGES).find((k) => PAGES[k].type === type && PAGES[k].done === done);
+const pageName = (type, done) => { const k = pageFor(type, done); return `Page ${PAGES[k].n} (${PAGES[k].label})`; };
+
 let armedR = {};
-let sb, me = {}, rows = [], tab = location.hash === '#page2' ? 'page2' : 'page1', q = '', busy = {}, armed = {}, msg = '', msgOk = false;
+let sb, me = {}, rows = [], tab = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'page1', q = '', busy = {}, armed = {}, msg = '', msgOk = false;
 
 async function call(action, id, raw) {
   const { data: { session } } = await sb.auth.getSession();
@@ -165,11 +175,11 @@ async function download(r) {
     const res = await call('file', r.id, true);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
-    const a = el('a', { href: url, download: r.file_name || (r.company + '.pdf') });
+    const a = el('a', { href: url, download: r.file_name || r.company });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     const out = await call('confirm_download', r.id);
-    msg = out.ok ? `${r.company} downloaded and moved to Page 2.` + (out.warning ? ' (' + out.warning + ')' : '') : `${r.company} was already handled by someone else.`;
+    msg = out.ok ? `${r.company} downloaded and moved to ${pageName(r.doc_type || 'report', true)}.` + (out.warning ? ' (' + out.warning + ')' : '') : `${r.company} was already handled by someone else.`;
     msgOk = !!out.ok && !out.warning;
   } catch (e) {
     msg = `${r.company}: ${e.message} Nothing was recorded.`; msgOk = false;
@@ -188,7 +198,7 @@ async function notClient(r) {
   busy[r.id] = true; msg = ''; render();
   try {
     const out = await call('not_cct', r.id);
-    msg = out.ok ? `${r.company} marked Not CCT Client and moved to Page 2.` : `${r.company} was already handled by someone else.`;
+    msg = out.ok ? `${r.company} marked Not CCT Client and moved to ${pageName(r.doc_type || 'report', true)}.` : `${r.company} was already handled by someone else.`;
     msgOk = !!out.ok;
   } catch (e) {
     msg = `${r.company}: ${e.message} Nothing was recorded.`; msgOk = false;
@@ -207,7 +217,7 @@ async function restore(r) {
   busy[r.id] = true; msg = ''; render();
   try {
     const out = await call('restore', r.id);
-    msg = out.ok ? `${r.company} restored to Page 1.` + (out.needsPdf ? ' Its PDF will be re-attached the next time the sync script runs.' : '') : `${r.company} is already on Page 1.`;
+    msg = out.ok ? `${r.company} restored to ${pageName(r.doc_type || 'report', false)}.` + (out.needsPdf ? ' Its file will be re-attached the next time the sync script runs.' : '') : `${r.company} is already waiting.`;
     msgOk = !!out.ok;
   } catch (e) {
     msg = `${r.company}: ${e.message}`; msgOk = false;
@@ -218,70 +228,72 @@ async function restore(r) {
 
 /* ---------- render ---------- */
 function render() {
-  const pending = rows.filter((r) => r.status === 'pending');
-  const done = rows.filter((r) => r.status !== 'pending').sort((a, b) => String(b.action_at).localeCompare(String(a.action_at)));
-  const tabBtn = (id, label) => el('button', { class: 'tab', role: 'tab', type: 'button', 'aria-selected': String(tab === id), onclick: () => { tab = id; history.replaceState(null, '', '#' + id); render(); } }, label);
+  const of = (type, done) => rows.filter((r) => (r.doc_type || 'report') === type && (r.status !== 'pending') === done);
+  const counts = {}; for (const k of Object.keys(PAGES)) counts[k] = of(PAGES[k].type, PAGES[k].done).length;
+  const tabBtn = (id) => el('button', { class: 'tab', role: 'tab', type: 'button', 'aria-selected': String(tab === id),
+    onclick: () => { tab = id; q = ''; msg = ''; history.replaceState(null, '', '#' + id); render(); } }, `Page ${PAGES[id].n} · ${PAGES[id].label} (${counts[id]})`);
+  const P = PAGES[tab];
+  const list = of(P.type, P.done);
+  const word = typeName(P.type);
+  const shown = list.filter((r) => !q || r.company.toUpperCase().includes(q) || String(r.file_name || '').toUpperCase().includes(q));
+  const search = el('input', { type: 'search', placeholder: 'Search company or file…', value: q, 'aria-label': 'Search',
+    oninput: (e) => { q = e.target.value.trim().toUpperCase(); const pos = e.target.selectionStart; render(); const s = $('#search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } } });
+  search.id = 'search';
+  const tbody = el('tbody');
+  let head, note;
 
-  let body;
-  if (tab === 'page1') {
-    const shown = pending.filter((r) => !q || r.company.toUpperCase().includes(q));
-    const search = el('input', { type: 'search', placeholder: 'Search company…', value: q, 'aria-label': 'Search company',
-      oninput: (e) => { q = e.target.value.trim().toUpperCase(); const pos = e.target.selectionStart; render(); const s = $('#search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } } });
-    search.id = 'search';
-    const tbody = el('tbody');
-    if (!pending.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: rows.length ? 'All reports have been handled. See Page 2 for the record.' : 'No reports yet. They appear here after the sync script uploads them from the Z: drive.' })));
-    else if (!shown.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'No reports match your search.' })));
+  if (!P.done) {
+    head = ['Saved on', 'Company', 'FYE', 'Folder', 'Action'];
+    note = `Download or Not CCT Client records your CCTaxLab login and the time, moves the ${word} to ${pageName(P.type, true)} and deletes its file from storage. Not CCT Client needs a second click to confirm.`;
+    if (!list.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: rows.some((r) => (r.doc_type || 'report') === P.type) ? `All ${word}s have been handled. See ${pageName(P.type, true)}.` : `No ${word}s yet. They appear here after the sync script uploads them from the Z: drive.` })));
+    else if (!shown.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'Nothing matches your search.' })));
     shown.forEach((r) => {
       const b = busy[r.id];
       tbody.append(el('tr', {},
         el('td', { class: 'nw', text: fmtSaved(r.saved_at) }),
-        el('td', {}, r.company, r.restored_at ? el('span', { class: 'pill nc', style: 'margin-left:6px', text: 'Restored ' + fmtTime(r.restored_at) }) : null),
+        el('td', {}, r.company, r.restored_at ? el('span', { class: 'pill nc', style: 'margin-left:6px', text: 'Restored ' + fmtTime(r.restored_at) }) : null,
+          P.type === 'awp' && r.file_name ? el('div', { class: 'note', text: r.file_name }) : null),
         el('td', { class: 'nw', text: fmtDay(r.fye) }),
         el('td', { class: 'nw', text: r.fy_folder || '—' }),
         el('td', {}, me.canEdit === false ? el('span', { class: 'note', text: 'View only' }) : el('div', { class: 'acts' },
           r.storage_path
             ? el('button', { class: 'btn', type: 'button', disabled: b, onclick: () => download(r), 'aria-label': 'Download ' + r.company }, b ? 'Working…' : 'Download')
-            : el('button', { class: 'btn alt', type: 'button', disabled: true, title: 'The PDF will be re-attached the next time the sync script runs.' }, 'PDF pending sync'),
+            : el('button', { class: 'btn alt', type: 'button', disabled: true, title: 'The file will be attached the next time the sync script runs.' }, 'File pending sync'),
           el('button', { class: 'btn ' + (armed[r.id] ? 'warn' : 'alt'), type: 'button', disabled: b, onclick: () => notClient(r), 'aria-label': 'Mark ' + r.company + ' as not a CCT client' }, armed[r.id] ? 'Click again to confirm' : 'Not CCT Client')))));
     });
-    body = el('section', { class: 'card', id: 'page1' },
-      el('div', { class: 'tools' }, search,
-        el('span', { class: 'note', text: 'Download or Not CCT Client records your CCTaxLab login and the time, moves the report to Page 2 and deletes its PDF from storage. Not CCT Client needs a second click to confirm.' })),
-      msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
-      el('div', { class: 'tablebox' }, el('table', {},
-        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action'].map((h) => el('th', { text: h })))), tbody)));
   } else {
-    const tbody = el('tbody');
-    if (!done.length) tbody.append(el('tr', {}, el('td', { colspan: 8, class: 'muted', text: 'Nothing recorded yet.' })));
-    done.forEach((r) => {
+    head = ['Saved on', 'Company', 'FYE', 'Folder', 'Action', 'By (CCTaxLab login)', 'Date & time', 'Admin'];
+    note = `CCTaxLab admins can Restore a ${word} to ${pageName(P.type, false)} (click twice to confirm). Its file is re-attached from the Z: drive the next time the sync script runs.`;
+    const sorted = shown.slice().sort((a, b) => String(b.action_at).localeCompare(String(a.action_at)));
+    if (!list.length) tbody.append(el('tr', {}, el('td', { colspan: 8, class: 'muted', text: 'Nothing recorded yet.' })));
+    else if (!sorted.length) tbody.append(el('tr', {}, el('td', { colspan: 8, class: 'muted', text: 'Nothing matches your search.' })));
+    sorted.forEach((r) => {
       const isNc = r.status === 'not_cct_client';
       tbody.append(el('tr', {},
         el('td', { class: 'nw', text: fmtSaved(r.saved_at) }),
-        el('td', { text: r.company }),
+        el('td', {}, r.company, P.type === 'awp' && r.file_name ? el('div', { class: 'note', text: r.file_name }) : null),
         el('td', { class: 'nw', text: fmtDay(r.fye) }),
         el('td', { class: 'nw', text: r.fy_folder || '—' }),
         el('td', { class: 'nw' }, el('span', { class: 'pill ' + (isNc ? 'nc' : 'dl'), text: isNc ? 'Not CCT Client' : 'Downloaded' })),
         el('td', { text: r.action_by_name ? `${r.action_by_name} (${r.action_by_email})` : (r.action_by_email || '—') }),
         el('td', { class: 'nw', text: fmtTime(r.action_at) }),
         el('td', {}, me.isAdmin
-          ? el('button', { class: 'btn ' + (armedR[r.id] ? 'warn' : 'alt'), type: 'button', disabled: busy[r.id], onclick: () => restore(r), 'aria-label': 'Restore ' + r.company + ' to Page 1' }, busy[r.id] ? 'Working…' : (armedR[r.id] ? 'Click again to restore' : 'Restore'))
+          ? el('button', { class: 'btn ' + (armedR[r.id] ? 'warn' : 'alt'), type: 'button', disabled: busy[r.id], onclick: () => restore(r), 'aria-label': 'Restore ' + r.company }, busy[r.id] ? 'Working…' : (armedR[r.id] ? 'Click again to restore' : 'Restore'))
           : '—')));
     });
-    body = el('section', { class: 'card', id: 'page2' },
-      el('p', { class: 'note', style: 'margin:0 0 10px', text: 'CCTaxLab admins can Restore a report to Page 1 (click twice to confirm). Its PDF is re-attached from the Z: drive the next time the sync script runs.' }),
-      msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
-      el('div', { class: 'tablebox' }, el('table', {},
-        el('thead', {}, el('tr', {}, ['Saved on', 'Company', 'FYE', 'Folder', 'Action', 'By (CCTaxLab login)', 'Date & time', 'Admin'].map((h) => el('th', { text: h })))), tbody)));
   }
 
+  const pendR = counts.page1, pendA = counts.page2;
   $('#app').replaceChildren(
     el('div', { class: 'hero' },
-      el('h2', { text: 'Audit reports to collect' }),
-      el('p', {}, el('b', { text: String(pending.length) }), ' waiting, ', el('b', { text: String(done.length) }), ' done. Reports saved to the folder from 1 Nov 2026, latest version only.')),
-    el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Pages' },
-      tabBtn('page1', `Page 1 · To download (${pending.length})`),
-      tabBtn('page2', `Page 2 · Record (${done.length})`)),
-    body);
+      el('h2', { text: 'Audit reports & AWPs to collect' }),
+      el('p', {}, el('b', { text: String(pendR) }), ' audit reports and ', el('b', { text: String(pendA) }), ' AWPs waiting. Files saved from 1 Nov 2026, latest version only.')),
+    el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Pages' }, Object.keys(PAGES).map(tabBtn)),
+    el('section', { class: 'card', id: tab },
+      el('div', { class: 'tools' }, search, el('span', { class: 'note', text: note })),
+      msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
+      el('div', { class: 'tablebox' }, el('table', {},
+        el('thead', {}, el('tr', {}, head.map((h) => el('th', { text: h })))), tbody))));
 }
 
 /* ---------- boot ---------- */

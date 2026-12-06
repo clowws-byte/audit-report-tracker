@@ -7,7 +7,7 @@
 //
 // Actions (POST JSON body {action, id?}):
 //   list              -> { me, rows }
-//   file              -> the PDF bytes for a pending report
+//   file              -> the file bytes for a pending audit report or AWP
 //   confirm_download  -> mark downloaded, record who/when, delete the PDF from storage
 //   not_cct           -> mark Not CCT Client, record who/when, delete the PDF from storage
 //   restore           -> CCTaxLab admins only: move a report back to pending (Page 1).
@@ -21,6 +21,16 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const CCT_URL = "https://orszbsqshrzhjgtlihzc.supabase.co";
 const CCT_KEY = "sb_publishable_by4wqCu53U9son8u0kp1qA_Uij0ysHW";
 const BUCKET = "audit-reports";
+const MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
+  xls: "application/vnd.ms-excel",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  doc: "application/msword",
+  zip: "application/zip",
+};
+const mimeOf = (name: string) => MIME[(name.split(".").pop() ?? "").toLowerCase()] ?? "application/octet-stream";
 // Address of this tool on the CCTaxLab portal tile (portal_tools.url). Used, like the June FYE
 // pipeline, to read the person's View/Edit level for this tool.
 const TOOL_URL = Deno.env.get("TOOL_URL") ?? "https://clowws-byte.github.io/audit-report-tracker/";
@@ -121,7 +131,7 @@ Deno.serve(async (req) => {
       case "list": {
         const { data, error } = await admin
           .from("audit_reports")
-          .select("id,company,fye,fy_folder,saved_at,file_name,status,storage_path,action_by_email,action_by_name,action_at,restored_by_email,restored_by_name,restored_at")
+          .select("id,doc_type,company,fye,fy_folder,saved_at,file_name,status,storage_path,action_by_email,action_by_name,action_at,restored_by_email,restored_by_name,restored_at")
           .order("saved_at", { ascending: false });
         if (error) throw error;
         return json(req, 200, { me: { email: who.email, name: who.name, isAdmin: who.isAdmin, canEdit: who.canEdit }, rows: data });
@@ -136,7 +146,7 @@ Deno.serve(async (req) => {
         return new Response(blob, {
           headers: {
             ...cors(req),
-            "Content-Type": "application/pdf",
+            "Content-Type": mimeOf(row.file_name),
             "Content-Disposition": `attachment; filename="${encodeURIComponent(row.file_name)}"`,
             "Cache-Control": "no-store",
           },

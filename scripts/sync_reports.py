@@ -1,5 +1,5 @@
 """
-Sync final audit reports from the Z: drive into the Audit Report Tracker (Supabase).
+Sync final audit reports and audit AWPs from the Z: drive into the Audit Report Tracker (Supabase).
 
 What it does
   * Scans the "7. FINAL AUDIT REPORT (UPDATE REVENUE)" folder (all sub-folders) for PDFs
@@ -24,6 +24,7 @@ To run it automatically, add it to Windows Task Scheduler (e.g. every weekday at
 import argparse
 import datetime as dt
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -32,10 +33,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ROOT = r"Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)"
+# (document type, folder on the Z: drive, file types to pick up)
+REPORT_EXT = (".pdf",)
+AWP_EXT = (".pdf", ".xlsx", ".xlsm", ".xls", ".docx", ".doc", ".zip")
+SOURCES = [
+    ("report", r"Z:\HQ\SharingFromAudit\AuditReportHQ\7. FINAL AUDIT REPORT (UPDATE REVENUE)", REPORT_EXT),
+    ("awp", r"Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)", AWP_EXT),
+    ("awp", r"Z:\HQ\SharingFromAudit\Seremban", AWP_EXT),
+]
 CUTOFF = dt.datetime(2026, 11, 1, tzinfo=dt.timezone(dt.timedelta(hours=8)))  # Malaysia time
 BUCKET = "audit-reports"
 DATE_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})")
+MIME = {".pdf": "application/pdf",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+        ".xls": "application/vnd.ms-excel",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".doc": "application/msword",
+        ".zip": "application/zip"}
 
 
 def env(name):
@@ -67,7 +82,7 @@ def api(method, url, key, body=None, headers=None, raw=False):
 
 
 def parse(fname):
-    stem = fname[:-4]
+    stem = os.path.splitext(fname)[0]
     m = DATE_RE.search(stem)
     fye = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else None
     company = re.split(r"\s*-?\s*(?:FYE\s*)?\d{1,2}\.\d{1,2}\.\d{4}", stem)[0].strip(" -").upper()
@@ -78,35 +93,53 @@ def norm(s):
     return re.sub(r"[^A-Z0-9]", "", s.upper()).replace("SDNBHD", "")
 
 
-def make_id(company, fye):
-    return "r_" + re.sub(r"[^A-Za-z0-9]", "", company)[:40] + "_" + (fye or "nodate").replace("-", "")
+def slug(s, n):
+    return re.sub(r"[^A-Za-z0-9]", "", s)[:n]
+
+
+def make_id(doc_type, company, fye, stem):
+    if doc_type == "report":
+        return "r_" + slug(company, 40) + "_" + (fye or "nodate").replace("-", "")
+    # AWPs: several working papers per client are normal, so the file name is part of the id
+    h = hashlib.sha1(norm(stem).encode()).hexdigest()[:8]
+    return "a_" + slug(company, 30) + "_" + (fye or "nodate").replace("-", "") + "_" + h
 
 
 def scan():
     files = []
-    for dirpath, _, names in os.walk(ROOT):
-        for n in names:
-            if not n.lower().endswith(".pdf") or n.startswith("~$"):
-                continue
-            p = os.path.join(dirpath, n)
-            try:
-                mtime = dt.datetime.fromtimestamp(os.path.getmtime(p), dt.timezone.utc)
-            except OSError:
-                continue
-            if mtime < CUTOFF:
-                continue
-            rel = os.path.relpath(p, ROOT).replace("\\", "/")
-            top = rel.split("/")[0]
-            fy = re.search(r"(\d{4})", top)
-            company, fye = parse(n)
-            files.append({"path": p, "rel": rel, "file_name": n, "mtime": mtime,
-                          "company": company, "fye": fye, "fy_folder": fy.group(1) if fy else top})
-    # latest version per company + FYE
+    for doc_type, root, exts in SOURCES:
+        if not os.path.isdir(root):
+            print(f"  WARNING: folder not found, skipped: {root}")
+            continue
+        for dirpath, _, names in os.walk(root):
+            for n in names:
+                low = n.lower()
+                if not low.endswith(exts) or n.startswith("~$"):
+                    continue
+                p = os.path.join(dirpath, n)
+                try:
+                    mtime = dt.datetime.fromtimestamp(os.path.getmtime(p), dt.timezone.utc)
+                except OSError:
+                    continue
+                if mtime < CUTOFF:
+                    continue
+                rel = os.path.relpath(p, root).replace("\\", "/")
+                company, fye = parse(n)
+                fy = re.search(r"(20\d{2})", rel.split("/")[0])
+                files.append({"doc_type": doc_type, "root": root, "path": p, "rel": rel, "file_name": n,
+                              "stem": os.path.splitext(n)[0], "ext": os.path.splitext(n)[1].lower(),
+                              "mtime": mtime, "company": company, "fye": fye,
+                              "fy_folder": fy.group(1) if fy else (fye[:4] if fye else "")})
+    # Keep only the latest-saved version: reports per company + FYE, AWPs per file name + FYE.
     files.sort(key=lambda f: f["mtime"], reverse=True)
     groups = []
     for f in files:
+        key = norm(f["company"]) if f["doc_type"] == "report" else norm(f["stem"])
         for g in groups:
-            if g[0]["fye"] == f["fye"] and difflib.SequenceMatcher(None, norm(g[0]["company"]), norm(f["company"])).ratio() >= 0.9:
+            g0 = g[0]
+            gkey = norm(g0["company"]) if g0["doc_type"] == "report" else norm(g0["stem"])
+            if g0["doc_type"] == f["doc_type"] and g0["fye"] == f["fye"] and \
+                    difflib.SequenceMatcher(None, gkey, key).ratio() >= 0.9:
                 g.append(f)
                 break
         else:
@@ -123,13 +156,14 @@ def main():
     key = env("SUPABASE_SERVICE_ROLE_KEY")
 
     latest = scan()
-    print(f"Found {len(latest)} reports saved since {CUTOFF:%d %b %Y} (latest version each).")
+    nr = sum(1 for f in latest if f["doc_type"] == "report")
+    print(f"Found {nr} audit reports and {len(latest) - nr} AWPs saved since {CUTOFF:%d %b %Y} (latest version each).")
 
     existing = {r["id"]: r for r in api("GET", f"{url}/rest/v1/audit_reports?select=id,status,saved_at,storage_path", key) or []}
     added = replaced = skipped_done = unchanged = 0
 
     for f in latest:
-        rid = make_id(f["company"], f["fye"])
+        rid = make_id(f["doc_type"], f["company"], f["fye"], f["stem"])
         cur = existing.get(rid)
         if cur and cur["status"] != "pending":
             skipped_done += 1
@@ -140,14 +174,14 @@ def main():
             unchanged += 1
             continue
 
-        obj = f"{rid}.pdf"
-        print(f"  {'replace' if cur else 'add'}: {f['company']}  FYE {f['fye']}  ({f['rel']})")
+        obj = f"{rid}{f['ext']}"
+        print(f"  {'replace' if cur else 'add'} {f['doc_type']}: {f['company']}  FYE {f['fye']}  ({f['rel']})")
         if args.dry_run:
             continue
         with open(f["path"], "rb") as fh:
             api("POST", f"{url}/storage/v1/object/{BUCKET}/{urllib.parse.quote(obj)}", key, fh.read(),
-                {"Content-Type": "application/pdf", "x-upsert": "true"})
-        row = {"id": rid, "company": f["company"], "fye": f["fye"], "fy_folder": f["fy_folder"],
+                {"Content-Type": MIME.get(f["ext"], "application/octet-stream"), "x-upsert": "true"})
+        row = {"id": rid, "doc_type": f["doc_type"], "source_root": f["root"], "company": f["company"], "fye": f["fye"], "fy_folder": f["fy_folder"],
                "saved_at": f["mtime"].isoformat(), "file_name": f["file_name"], "source_path": f["rel"],
                "storage_path": obj, "status": "pending"}
         api("POST", f"{url}/rest/v1/audit_reports?on_conflict=id", key, [row],
