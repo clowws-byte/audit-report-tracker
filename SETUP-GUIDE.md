@@ -1,5 +1,9 @@
 # Setup guide: GitHub, then Supabase
 
+> **Status (6 Dec 2026):** Parts A and B are done. Repo `clowws-byte/audit-report-tracker`, Pages on `main`,
+> Supabase project `audit-report-tracker` (ref `lmwnqbnzkujlljzjdjyh`) with the table, private bucket and
+> `reports` function (JWT check off). Only **Part C** (run the sync script) remains.
+
 About 30–40 minutes. You need: your GitHub login (clowws-byte), your Supabase login,
 and a Windows PC that can open the Z: drive.
 

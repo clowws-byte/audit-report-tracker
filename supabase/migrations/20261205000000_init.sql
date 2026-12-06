@@ -33,6 +33,7 @@ create index if not exists audit_reports_status_idx on public.audit_reports (sta
 -- Row level security on, with no policies: the anon and authenticated roles get nothing.
 -- The edge function uses the service role.
 alter table public.audit_reports enable row level security;
+revoke all on public.audit_reports from anon, authenticated;
 
 create or replace function public.audit_reports_touch() returns trigger
 language plpgsql set search_path = '' as $$
