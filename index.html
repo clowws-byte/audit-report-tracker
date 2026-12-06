@@ -465,8 +465,7 @@ async function runSync() {
         } else {
           label = f.crel;
           S.status = `Zipping ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
-          let z = await zipFolder(f, false);
-          if (z.blob.size > LIMIT) z = await zipFolder(f, true);
+          const z = await zipFolder(f, true);   // only files saved on or after 1 Nov 2026
           if (z.blob.size > LIMIT) { failed++; log(`Skipped (ZIP over 50 MB): ${f.crel}`); continue; }
           if (!z.n) { failed++; log(`Skipped (no files): ${f.crel}`); continue; }
           body = z.blob;

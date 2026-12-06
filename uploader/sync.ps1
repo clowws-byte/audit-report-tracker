@@ -3,7 +3,7 @@
 # Audit reports: one row per company + FYE, the latest PDF saved on or after 1 Nov 2026.
 # Audit AWPs:    one row per client folder (company + FYE taken from the folder name, e.g.
 #                "X Nine Sdn Bhd 30.06.2026" or "Mygam Interactive Sdn Bhd- 30 June 2026"), uploaded as
-#                one ZIP of that client's whole folder, when anything inside was saved on or after 1 Nov 2026.
+#                one ZIP of the files in that client folder saved on or after 1 Nov 2026 (one row per client + FYE).
 # Reads INGEST_URL and INGEST_TOKEN from settings.txt in the same folder; writes sync_log.txt there.
 
 $ErrorActionPreference = 'Stop'
@@ -291,13 +291,9 @@ foreach ($f in @($items) + @($awps)) {
         } else {
             $zipPath = Join-Path $tmpDir ($id + '.zip')
             $dir = Join-Path $f.root ($f.crel -replace '/', '\')
-            $n = Build-Zip $dir $f.top $zipPath $false
+            $n = Build-Zip $dir $f.top $zipPath $true      # only files saved on or after 1 Nov 2026
             $note = ''
-            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) {
-                $n = Build-Zip $dir $f.top $zipPath $true
-                $note = ' (whole folder is over 50 MB, so only files saved since 1 Nov 2026 are in the ZIP)'
-            }
-            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 50 MB even with recent files only): $label"; $failed++; Remove-Item -LiteralPath $zipPath -Force; continue }
+            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 50 MB): $label"; $failed++; Remove-Item -LiteralPath $zipPath -Force; continue }
             if ($n -eq 0) { Log "SKIPPED (no readable files): $label"; $failed++; continue }
             $bytes = [IO.File]::ReadAllBytes($zipPath); Remove-Item -LiteralPath $zipPath -Force
             $fileName = (($f.top -replace '[\\/:*?"<>|]', '_').Trim()) + '.zip'
