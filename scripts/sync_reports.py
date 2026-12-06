@@ -46,7 +46,9 @@ def env(name):
 
 
 def api(method, url, key, body=None, headers=None, raw=False):
-    h = {"apikey": key, "Authorization": f"Bearer {key}"}
+    h = {"apikey": key}
+    if not key.startswith("sb_"):  # legacy JWT service_role key also goes in Authorization
+        h["Authorization"] = f"Bearer {key}"
     h.update(headers or {})
     data = None
     if body is not None:
