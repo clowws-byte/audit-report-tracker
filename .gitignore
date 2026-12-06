@@ -7,3 +7,4 @@ sync_log.txt
 scripts/settings.env
 settings.env
 !scripts/settings.example.env
+uploader/settings.txt

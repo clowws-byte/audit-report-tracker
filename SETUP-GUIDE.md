@@ -2,7 +2,7 @@
 
 > **Status (6 Dec 2026):** Parts A and B are done. Repo `clowws-byte/audit-report-tracker`, Pages on `main`,
 > Supabase project `audit-report-tracker` (ref `lmwnqbnzkujlljzjdjyh`) with the table, private bucket and
-> `reports` function (JWT check off). Only **Part C** (automatic upload from the Z: drive) remains.
+> `reports` function (JWT check off). Part C: run `install.bat` from the uploader zip on a Z: drive PC.
 
 About 30–40 minutes. You need: your GitHub login (clowws-byte), your Supabase login,
 and a Windows PC that can open the Z: drive.
@@ -73,32 +73,19 @@ and a Windows PC that can open the Z: drive.
 
 ## Part C — Automatic upload from the Z: drive
 
-Run this on **one PC that is usually on during office hours and can open the Z: drive**.
+Use the **Audit Tracker Uploader** zip (sent privately; it contains this PC's upload token, so it is
+not in this repository). No Python and no Supabase key needed: it uses Windows PowerShell.
 
-**C1. Install Python** — https://www.python.org/downloads/ (3.11 or newer), tick **Add python.exe to PATH**.
-Check in Command Prompt: `python --version`.
+1. On a PC that is on during office hours and can open the Z: drive, unzip it and double-click **install.bat**
+   (if Windows warns, click *More info* → *Run anyway*).
+2. It copies itself to `%LOCALAPPDATA%\AuditTracker`, schedules a hidden upload every hour 9 AM – 9 PM,
+   and runs the first upload straight away.
+3. Log: `%LOCALAPPDATA%\AuditTracker\sync_log.txt`. To stop: `uninstall.bat` in that folder.
 
-**C2. Put the scripts on that PC** — GitHub → Code → Download ZIP → unzip to a fixed place,
-e.g. `C:\AuditTracker\`. You need the `scripts` folder: `C:\AuditTracker\scripts\`.
-
-**C3. Add the key** — in `scripts`, copy `settings.example.env` to `settings.env`, open it in Notepad and paste the
-Supabase **Secret (service_role)** key (Supabase → audit-report-tracker → Project Settings → API Keys). Save.
-This file stays on this PC only.
-
-**C4. First run by hand** — double-click `run_sync.bat`. It lists what it uploads and ends with `Done. Added …`.
-Check the tracker: buttons change from "File pending sync" to **Download**.
-
-**C5. Schedule it** — Start → **Task Scheduler** → **Create Task…** (not Basic):
-- *General*: Name `Audit Report and AWP Tracker sync`; **Run only when user is logged on**
-  (needed so the task can see the Z: drive).
-- *Triggers* → New: **Daily**, start 9:00 AM; tick **Repeat task every 1 hour** for a duration of **12 hours**. OK.
-- *Actions* → New: Program `C:\AuditTracker\scripts\run_sync.bat`, Add arguments `--auto`,
-  Start in `C:\AuditTracker\scripts`. OK.
-- *Conditions*: untick "Start the task only if the computer is on AC power".
-- *Settings*: tick "Run task as soon as possible after a scheduled start is missed". OK.
-
-**C6. Check it works** — in Task Scheduler right-click the task → **Run**. Open `scripts\sync_log.txt`:
-the newest lines show the time, what was found and `Done. …`.
+How it uploads: the `ingest` edge function (upload-only; checks a token whose SHA-256 hash is in the code).
+It can add or update files that are still waiting, and never touches downloaded / Not CCT Client items.
+To issue a new token: generate one, put its SHA-256 in `supabase/functions/ingest/index.ts`, redeploy,
+and update `settings.txt` on the PC. `scripts/sync_reports.py` (Python + service key) remains as an alternative.
 
 ## Part D — Check it
 
