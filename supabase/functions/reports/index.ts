@@ -21,6 +21,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const CCT_URL = "https://orszbsqshrzhjgtlihzc.supabase.co";
 const CCT_KEY = "sb_publishable_by4wqCu53U9son8u0kp1qA_Uij0ysHW";
 const BUCKET = "audit-reports";
+// Address of this tool on the CCTaxLab portal tile (portal_tools.url). Used, like the June FYE
+// pipeline, to read the person's View/Edit level for this tool.
+const TOOL_URL = Deno.env.get("TOOL_URL") ?? "https://clowws-byte.github.io/audit-report-tracker/";
 
 const ALLOWED_ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "https://clowws-byte.github.io")
   .split(",").map((s) => s.trim()).filter(Boolean);
@@ -56,13 +59,20 @@ async function cctStaff(token: string) {
   });
   const { data: u, error } = await cct.auth.getUser(token);
   if (error || !u?.user) return null;
+  // Same check as the June FYE pipeline: the portal tile for this address gives name, admin and View/Edit level.
+  const { data: acc } = await cct.rpc("portal_my_access", { p_tool: null, p_url: TOOL_URL });
+  const row = Array.isArray(acc) ? acc[0] : null;
+  if (row) {
+    return { id: u.user.id, email: row.email ?? u.user.email ?? "", name: row.full_name ?? "", isAdmin: !!row.is_admin, canEdit: !!row.can_edit };
+  }
+  // Tile not set up yet: fall back to approved staff (as the June pipeline does).
   const { data: prof } = await cct
     .from("portal_profiles")
     .select("email,full_name,status,is_admin")
     .eq("id", u.user.id)
     .maybeSingle();
   if (!prof || prof.status !== "approved") return null;
-  return { id: u.user.id, email: prof.email ?? u.user.email ?? "", name: prof.full_name ?? "", isAdmin: !!prof.is_admin };
+  return { id: u.user.id, email: prof.email ?? u.user.email ?? "", name: prof.full_name ?? "", isAdmin: !!prof.is_admin, canEdit: true };
 }
 
 async function finish(id: string, status: "downloaded" | "not_cct_client", who: { id: string; email: string; name: string }) {
@@ -101,6 +111,11 @@ Deno.serve(async (req) => {
   let body: { action?: string; id?: string } = {};
   try { body = await req.json(); } catch { /* empty body */ }
 
+  const changes = ["file", "confirm_download", "not_cct", "restore"];
+  if (changes.includes(body.action ?? "") && !who.canEdit) {
+    return json(req, 403, { error: "You have view-only access to this tool in CCTaxLab." });
+  }
+
   try {
     switch (body.action) {
       case "list": {
@@ -109,7 +124,7 @@ Deno.serve(async (req) => {
           .select("id,company,fye,fy_folder,saved_at,file_name,status,storage_path,action_by_email,action_by_name,action_at,restored_by_email,restored_by_name,restored_at")
           .order("saved_at", { ascending: false });
         if (error) throw error;
-        return json(req, 200, { me: { email: who.email, name: who.name, isAdmin: who.isAdmin }, rows: data });
+        return json(req, 200, { me: { email: who.email, name: who.name, isAdmin: who.isAdmin, canEdit: who.canEdit }, rows: data });
       }
       case "file": {
         if (!body.id) return json(req, 400, { error: "id required" });

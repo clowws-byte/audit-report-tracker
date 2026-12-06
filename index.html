@@ -69,7 +69,8 @@ td.muted{color:var(--dim)}
     </div>
     <div class="who" id="who" hidden>
       <span>Signed in as <b id="whoName"></b></span>
-      <button class="ghost" id="signOut" type="button">Sign out</button>
+      <span class="pill" id="whoRole"></span>
+      <a class="back" href="https://clowws-byte.github.io/cctaxlab/">CCTaxLab</a>
     </div>
   </header>
   <main id="app"><div class="gate"><p>Loading…</p></div></main>
@@ -80,6 +81,8 @@ td.muted{color:var(--dim)}
 // CCTaxLab portal project: used only to sign staff in with their CCTaxLab login.
 const CCT_URL = 'https://orszbsqshrzhjgtlihzc.supabase.co';
 const CCT_KEY = 'sb_publishable_by4wqCu53U9son8u0kp1qA_Uij0ysHW';
+// The portal and this page share the address clowws-byte.github.io, so the portal's sign-in is reused here.
+const PORTAL_URL = 'https://clowws-byte.github.io/cctaxlab/';
 // Audit Report Tracker project: the "reports" edge function holds the data and the PDFs.
 const FN_URL = 'https://lmwnqbnzkujlljzjdjyh.supabase.co/functions/v1/reports';
 const FN_KEY = ''; // optional: the tracker project's publishable key
@@ -119,39 +122,32 @@ async function call(action, id, raw) {
 }
 
 /* ---------- sign in ---------- */
-function gate(title, text, withForm) {
+function gate(title, text, err) {
   $('#who').hidden = true;
-  const kids = [el('h3', { text: title }), el('p', { text })];
-  if (withForm) {
-    const err = el('p', { class: 'msg', hidden: true });
-    const form = el('form', { onsubmit: async (e) => {
-      e.preventDefault();
-      err.hidden = true;
-      const f = new FormData(form);
-      const { error } = await sb.auth.signInWithPassword({ email: String(f.get('email')).trim(), password: String(f.get('password')) });
-      if (error) { err.textContent = error.message; err.hidden = false; return; }
-      start();
-    } },
-      el('input', { name: 'email', type: 'email', placeholder: 'CCTaxLab email', required: true, autocomplete: 'username' }),
-      el('input', { name: 'password', type: 'password', placeholder: 'Password', required: true, autocomplete: 'current-password' }),
-      el('button', { class: 'btn', type: 'submit', text: 'Sign in with CCTaxLab' }), err);
-    kids.push(form);
-  }
-  $('#app').replaceChildren(el('div', { class: 'gate card' }, ...kids));
+  $('#app').replaceChildren(el('div', { class: 'gate card' },
+    el('h3', { text: title }),
+    el('p', { text }),
+    err ? el('p', { class: 'msg', role: 'alert', text: err }) : null,
+    el('div', { class: 'acts', style: 'justify-content:center;margin-top:14px' },
+      el('a', { class: 'btn', href: PORTAL_URL, style: 'text-decoration:none;padding:10px 16px;font-size:14px' }, 'Go to CCTaxLab'),
+      el('button', { class: 'btn alt', type: 'button', style: 'padding:10px 16px;font-size:14px', onclick: (e) => { e.target.textContent = 'Checking\u2026'; e.target.disabled = true; start(); } }, "I've signed in, check again"))));
 }
 
 async function start() {
   const { data: { session } } = await sb.auth.getSession();
-  if (!session) return gate('Sign in', 'Use your CCTaxLab portal login.', true);
+  if (!session) return gate('Sign in through CCTaxLab', 'The Audit Report Tracker uses your CCTaxLab account. Sign in to the portal, then open this page again.');
   try {
     const data = await call('list');
     rows = data.rows || [];
     me = data.me || {};
     $('#whoName').textContent = data.me.name ? `${data.me.name} (${data.me.email})` : data.me.email;
+    $('#whoRole').textContent = me.isAdmin ? 'Admin' : (me.canEdit ? 'Staff' : 'View only');
+    $('#whoRole').className = 'pill ' + (me.isAdmin ? 'dl' : 'nc');
     $('#who').hidden = false;
     render();
   } catch (e) {
-    gate('No access', e.message, false);
+    if (/not approved/i.test(e.message)) gate('Account not approved', 'Your CCTaxLab account is waiting for approval by an administrator.');
+    else gate('Could not open the tracker', 'CCTaxLab could not be reached, or your session has ended.', e.message);
   }
 }
 
@@ -241,7 +237,7 @@ function render() {
         el('td', {}, r.company, r.restored_at ? el('span', { class: 'pill nc', style: 'margin-left:6px', text: 'Restored ' + fmtTime(r.restored_at) }) : null),
         el('td', { class: 'nw', text: fmtDay(r.fye) }),
         el('td', { class: 'nw', text: r.fy_folder || '—' }),
-        el('td', {}, el('div', { class: 'acts' },
+        el('td', {}, me.canEdit === false ? el('span', { class: 'note', text: 'View only' }) : el('div', { class: 'acts' },
           r.storage_path
             ? el('button', { class: 'btn', type: 'button', disabled: b, onclick: () => download(r), 'aria-label': 'Download ' + r.company }, b ? 'Working…' : 'Download')
             : el('button', { class: 'btn alt', type: 'button', disabled: true, title: 'The PDF will be re-attached the next time the sync script runs.' }, 'PDF pending sync'),
@@ -290,7 +286,8 @@ function render() {
 /* ---------- boot ---------- */
 (function boot() {
   sb = supabase.createClient(CCT_URL, CCT_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
-  $('#signOut').addEventListener('click', async () => { await sb.auth.signOut({ scope: 'local' }); rows = []; start(); });
+  sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT' || ev === 'SIGNED_IN') start(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('#who') && !$('#who').hidden) refresh(); });
   if (FN_URL.includes('YOUR-PROJECT-REF')) return gate('Not configured', 'Set FN_URL in index.html to the tracker project’s reports function.', false);
   start();
 })();

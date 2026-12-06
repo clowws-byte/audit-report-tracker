@@ -7,7 +7,7 @@ Tracks final audit reports saved to
 - **Page 2 · Record** – what was done, by whom (CCTaxLab login) and when.
 - Either action deletes the PDF from storage once it is recorded.
 
-Staff sign in with their **CCTaxLab portal login**. Only approved CCTaxLab staff
+Staff sign in to the **CCTaxLab portal** first; this page reuses that sign-in (same address, clowws-byte.github.io), like the June FYE pipeline. It opens from the *HQ Audit Report Tracker* tile in CCT TrackWise. Only approved CCTaxLab staff
 (`portal_profiles.status = 'approved'`) can see or act on reports.
 
 ## How it fits together
