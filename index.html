@@ -229,7 +229,7 @@ function render() {
       oninput: (e) => { q = e.target.value.trim().toUpperCase(); const pos = e.target.selectionStart; render(); const s = $('#search'); if (s) { s.focus(); s.setSelectionRange(pos, pos); } } });
     search.id = 'search';
     const tbody = el('tbody');
-    if (!pending.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'All reports have been handled. See Page 2 for the record.' })));
+    if (!pending.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: rows.length ? 'All reports have been handled. See Page 2 for the record.' : 'No reports yet. They appear here after the sync script uploads them from the Z: drive.' })));
     else if (!shown.length) tbody.append(el('tr', {}, el('td', { colspan: 5, class: 'muted', text: 'No reports match your search.' })));
     shown.forEach((r) => {
       const b = busy[r.id];
