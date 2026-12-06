@@ -237,6 +237,60 @@ async function restore(r) {
   await refresh();
 }
 
+/* ---------- export ---------- */
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = () => resolve(window.XLSX);
+    s.onerror = () => reject(new Error('The Excel tool could not load. Check your connection and try again.'));
+    document.head.append(s);
+  });
+}
+
+let exporting = false;
+async function exportExcel() {
+  if (exporting) return;
+  exporting = true; render();
+  try {
+    const X = await loadXlsx();
+    const d = (s) => s ? new Date(s) : null;
+    const day = (s) => s ? new Date(String(s).slice(0, 10) + 'T00:00:00') : null;
+    const wb = X.utils.book_new();
+    for (const k of Object.keys(PAGES)) {
+      const P = PAGES[k];
+      const list = rows.filter((r) => (r.doc_type || 'report') === P.type && (r.status !== 'pending') === P.done)
+        .sort((a, b) => P.done ? String(b.action_at).localeCompare(String(a.action_at)) : String(b.saved_at).localeCompare(String(a.saved_at)));
+      const data = list.map((r) => P.done
+        ? { 'Saved on': d(r.saved_at), 'Company': r.company, 'FYE': day(r.fye), 'Folder': r.fy_folder || '', 'File name': r.file_name || '',
+            'Action': r.status === 'not_cct_client' ? 'Not CCT Client' : 'Downloaded',
+            'By (CCTaxLab login)': r.action_by_name ? `${r.action_by_name} (${r.action_by_email})` : (r.action_by_email || ''),
+            'Date & time': d(r.action_at) }
+        : { 'Saved on': d(r.saved_at), 'Company': r.company, 'FYE': day(r.fye), 'Folder': r.fy_folder || '', 'File name': r.file_name || '',
+            'File attached': r.storage_path ? 'Yes' : 'Pending sync', 'Restored': r.restored_at ? d(r.restored_at) : null });
+      const head = P.done ? ['Saved on', 'Company', 'FYE', 'Folder', 'File name', 'Action', 'By (CCTaxLab login)', 'Date & time']
+                          : ['Saved on', 'Company', 'FYE', 'Folder', 'File name', 'File attached', 'Restored'];
+      const ws = X.utils.json_to_sheet(data, { header: head, cellDates: true, dateNF: 'dd/mm/yyyy hh:mm' });
+      // date formats per column
+      const fmt = { 'Saved on': 'dd/mm/yyyy hh:mm', 'FYE': 'dd/mm/yyyy', 'Date & time': 'dd/mm/yyyy hh:mm', 'Restored': 'dd/mm/yyyy hh:mm' };
+      head.forEach((h, c) => {
+        if (!fmt[h]) return;
+        for (let r = 1; r <= data.length; r++) { const cell = ws[X.utils.encode_cell({ r, c })]; if (cell && cell.t === 'd') cell.z = fmt[h]; }
+      });
+      ws['!cols'] = head.map((h) => ({ wch: { 'Company': 42, 'File name': 52, 'By (CCTaxLab login)': 34, 'Saved on': 17, 'Date & time': 17 }[h] || 14 }));
+      ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(data.length, 1), c: head.length - 1 } }) };
+      X.utils.book_append_sheet(wb, ws, `P${P.n} ${P.label}`.slice(0, 31));
+    }
+    const today = new Date().toLocaleDateString('en-CA');
+    X.writeFile(wb, `Audit Report and AWP Tracker ${today}.xlsx`, { cellDates: true });
+    msg = 'Excel file downloaded: one sheet per page.'; msgOk = true;
+  } catch (e) {
+    msg = e.message || 'The Excel file could not be created.'; msgOk = false;
+  }
+  exporting = false; render();
+}
+
 /* ---------- render ---------- */
 function render() {
   const of = (type, done) => rows.filter((r) => (r.doc_type || 'report') === type && (r.status !== 'pending') === done);
@@ -309,7 +363,9 @@ function render() {
       stat('Not CCT Client', nc, 'Pages 3 and 4', '', go('page3'))),
     el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Pages' }, Object.keys(PAGES).map(tabBtn)),
     el('section', { class: 'card', id: tab },
-      el('div', { class: 'tools' }, search, el('span', { class: 'note', text: note })),
+      el('div', { class: 'tools' }, search,
+        el('button', { class: 'btn alt', type: 'button', disabled: exporting, onclick: exportExcel, title: 'Download all four pages as one Excel file' }, exporting ? 'Preparing…' : 'Export to Excel'),
+        el('span', { class: 'note', style: 'flex-basis:100%', text: note })),
       msg ? el('p', { class: 'msg' + (msgOk ? ' ok' : ''), text: msg }) : null,
       el('div', { class: 'tablebox' }, el('table', {},
         el('thead', {}, el('tr', {}, head.map((h) => el('th', { text: h })))), tbody))));
