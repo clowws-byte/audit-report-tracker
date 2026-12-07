@@ -369,10 +369,8 @@ function loadJSZip() {
   });
 }
 async function zipFolder(f, recentOnly) {
-  let dir = S.handles[f.s.key];
-  for (const part of f.crel.split('/')) dir = await dir.getDirectoryHandle(part);
   const files = [];
-  await walk(dir, f.top + '/', f.s, files, { n: 0 }, true);
+  await walk(f.handle, f.top + '/', f.s, files, { n: 0 }, true);
   const zip = new JSZip();
   let n = 0;
   for (const x of files) {
@@ -382,6 +380,26 @@ async function zipFolder(f, recentOnly) {
   }
   const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   return { blob, n };
+}
+
+// Client folders: walk folders only and stop at the first one whose name looks like a client.
+// A browser cannot read folder dates, so a client folder's date is its newest file directly inside it.
+async function findClients(dir, rel, s, out, depth) {
+  for await (const [name, h] of dir.entries()) {
+    if (S.cancel || h.kind !== 'directory') continue;
+    const r = rel ? rel + '/' + name : name;
+    const info = clientInfo(name);
+    if (!info) { if (depth < 6) await findClients(h, r, s, out, depth + 1); continue; }
+    let mtime = 0;
+    const stems = [];
+    for await (const [n2, h2] of h.entries()) {
+      if (h2.kind !== 'file' || n2.startsWith('~$')) continue;
+      stems.push(n2.replace(/\.[^.]*$/, ''));
+      try { const fl = await h2.getFile(); if (fl.lastModified > mtime) mtime = fl.lastModified; } catch { /* skip */ }
+    }
+    out.push({ s, type: 'awp', handle: h, crel: r, top: name, company: info.company, fye: info.fye, mtime, stems });
+    S.status = `Scanning ${s.label}… ${out.length} client folders found`; renderSync();
+  }
 }
 
 async function runSync() {
@@ -394,7 +412,7 @@ async function runSync() {
   try {
     const found = [];
     const counter = { n: 0 };
-    for (const s of ready) await walk(S.handles[s.key], '', s, found, counter, false);
+    for (const s of ready.filter((x) => x.type === 'report')) await walk(S.handles[s.key], '', s, found, counter, false);
     if (S.cancel) throw new Error('Sync cancelled.');
     found.sort((a, b) => b.mtime - a.mtime);
 
@@ -409,28 +427,16 @@ async function runSync() {
     }
     const nr = latest.length;
 
-    // AWPs: one item per client folder
-    const folders = new Map();
-    for (const f of found.filter((x) => x.s.type === 'awp')) {
-      const segs = f.rel.split('/');
-      let k = -1, info = null;
-      for (let i = 0; i < segs.length - 1; i++) { info = clientInfo(segs[i]); if (info) { k = i; break; } }
-      if (k < 0) {
-        if (segs.length < 2) continue;
-        k = Math.min(2, segs.length - 2);
-        const d = findDate(segs[k]);
-        info = { company: cleanCompany(d.rest), fye: d.fye };
-        if (!info.company || RE_GENERIC.test(segs[k])) continue;
-      }
-      const crel = segs.slice(0, k + 1).join('/');
-      const fk = f.s.key + '|' + crel.toUpperCase();
-      if (!folders.has(fk)) folders.set(fk, { s: f.s, type: 'awp', crel, top: segs[k], company: info.company, fye: info.fye, mtime: f.mtime, fyes: {} });
-      const g = folders.get(fk);
-      if (f.mtime > g.mtime) g.mtime = f.mtime;
-      if (!g.fye) { const d = findDate(f.stem).fye; if (d) g.fyes[d] = (g.fyes[d] || 0) + 1; }
+    // AWPs: one item per client folder dated 1 Nov 2026 or later
+    const clients = [];
+    for (const s of ready.filter((x) => x.type === 'awp')) await findClients(S.handles[s.key], '', s, clients, 0);
+    if (S.cancel) throw new Error('Sync cancelled.');
+    const groups = clients.filter((c) => c.mtime >= CUTOFF_MS);
+    for (const g of groups) if (!g.fye) {
+      const cnt = {};
+      for (const st of g.stems) { const d = findDate(st).fye; if (d) cnt[d] = (cnt[d] || 0) + 1; }
+      const e = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]; if (e) g.fye = e[0];
     }
-    const groups = [...folders.values()];
-    for (const g of groups) if (!g.fye) { const e = Object.entries(g.fyes).sort((a, b) => b[1] - a[1])[0]; if (e) g.fye = e[0]; }
     groups.sort((a, b) => b.mtime - a.mtime);
     for (const g of groups) { g.key = normKey(g.company); if (!latest.some((h) => h.type === 'awp' && h.fye === g.fye && similar(h.key, g.key))) latest.push(g); }
 
@@ -465,7 +471,8 @@ async function runSync() {
         } else {
           label = f.crel;
           S.status = `Zipping ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
-          const z = await zipFolder(f, true);   // only files saved on or after 1 Nov 2026
+          let z = await zipFolder(f, false);   // the whole client folder
+          if (z.blob.size > LIMIT) z = await zipFolder(f, true);
           if (z.blob.size > LIMIT) { failed++; log(`Skipped (ZIP over 50 MB): ${f.crel}`); continue; }
           if (!z.n) { failed++; log(`Skipped (no files): ${f.crel}`); continue; }
           body = z.blob;
@@ -484,7 +491,7 @@ async function runSync() {
         else { added++; log(`${out.attached ? 'Attached' : 'Added'} ${typeName(f.type)}: ${f.company} (${label})`); }
       } catch (e) { failed++; log(`Failed: ${label} – ${e.message}`); }
     }
-    S.status = `Done. Found ${nr} audit reports and ${latest.length - nr} AWP client folders since 1 Nov 2026. ` +
+    S.status = `Done. Found ${nr} audit reports and ${latest.length - nr} AWP client folders dated 1 Nov 2026 or later. ` +
       `Added/attached ${added}, updated ${updated}, unchanged ${same}, already handled ${handled}` + (failed ? `, failed ${failed}` : '') + '.';
   } catch (e) {
     S.status = e.message || 'Sync failed.';

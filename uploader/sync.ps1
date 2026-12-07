@@ -3,7 +3,7 @@
 # Audit reports: one row per company + FYE, the latest PDF saved on or after 1 Nov 2026.
 # Audit AWPs:    one row per client folder (company + FYE taken from the folder name, e.g.
 #                "X Nine Sdn Bhd 30.06.2026" or "Mygam Interactive Sdn Bhd- 30 June 2026"), uploaded as
-#                one ZIP of the files in that client folder saved on or after 1 Nov 2026 (one row per client + FYE).
+#                one ZIP of the whole client folder. Only client folders dated 1 Nov 2026 or later (one row per client + FYE).
 # Reads INGEST_URL and INGEST_TOKEN from settings.txt in the same folder; writes sync_log.txt there.
 
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,6 @@ $sources = @(
     @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\HQ\3.0 Tax Dept (AWP)' },
     @{ type = 'awp';    root = 'Z:\HQ\SharingFromAudit\Seremban' }
 )
-$awpExt = @('.pdf', '.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.zip', '.csv', '.msg', '.jpg', '.jpeg', '.png')
 $skipNames = @('thumbs.db', 'desktop.ini', '.ds_store')
 $cutoffUtc = [DateTimeOffset]::Parse('2026-11-01T00:00:00+08:00').UtcDateTime
 $zipLimit = 49MB
@@ -157,13 +156,13 @@ function Open-Read([string]$path) {
 }
 
 # ZIP of a client folder. $recentOnly = only files saved since 1 Nov 2026. Returns number of files inside.
-function Build-Zip([string]$dir, [string]$top, [string]$zipPath, [bool]$recentOnly) {
+function Build-Zip($files, [string]$dir, [string]$top, [string]$zipPath, [bool]$recentOnly) {
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     $fs = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew)
     $zip = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
-    $n = 0; $skipped = 0
+    $n = 0
     try {
-        foreach ($f in (Get-AllFiles $dir)) {
+        foreach ($f in $files) {
             if ($f.Name.StartsWith('~$') -or $skipNames -contains $f.Name.ToLower() -or $f.Extension -in @('.tmp', '.lnk')) { continue }
             if ($recentOnly -and $f.LastWriteTimeUtc -lt $cutoffUtc) { continue }
             $inner = $top + '/' + ($f.FullName.Substring($dir.Length).TrimStart('\') -replace '\\', '/')
@@ -175,7 +174,7 @@ function Build-Zip([string]$dir, [string]$top, [string]$zipPath, [bool]$recentOn
                     $out = $e.Open(); try { $in.CopyTo($out) } finally { $out.Dispose() }
                     $n++
                 } finally { $in.Dispose() }
-            } catch { $skipped++; Log "  could not read, left out of ZIP: $inner" }
+            } catch { Log "  could not read, left out of ZIP: $inner" }
         }
     } finally { $zip.Dispose(); $fs.Dispose() }
     return $n
@@ -192,38 +191,70 @@ function To-Utc($v) {
     return [DateTimeOffset]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
 }
 
+# Client folders under an AWP root: walks folders only (not files) and stops at the first folder whose
+# name looks like a client, e.g. "X Nine Sdn Bhd 30.06.2026".
+function Find-ClientFolders([string]$root) {
+    $out = New-Object System.Collections.Generic.List[object]
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $stack.Push(@($root, '', 0))
+    while ($stack.Count -gt 0) {
+        $e = $stack.Pop(); $dir = $e[0]; $rel = $e[1]; $depth = $e[2]
+        try { $subs = (New-Object IO.DirectoryInfo($dir)).GetDirectories() } catch { continue }
+        foreach ($sub in $subs) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            $r = if ($rel) { $rel + '/' + $sub.Name } else { $sub.Name }
+            $info = Client-Info $sub.Name
+            if ($info) {
+                $d = if ($sub.CreationTimeUtc -gt $sub.LastWriteTimeUtc) { $sub.CreationTimeUtc } else { $sub.LastWriteTimeUtc }
+                $out.Add([pscustomobject]@{ path = $sub.FullName; crel = $r; top = $sub.Name; company = $info.company; fye = $info.fye; mtime = $d })
+            } elseif ($depth -lt 6) { $stack.Push(@($sub.FullName, $r, ($depth + 1))) }
+        }
+    }
+    return , $out
+}
+
+# Waits at most 2 minutes for the Z: drive to answer (a disconnected network drive can hang forever).
+function Test-Folder([string]$p) {
+    $j = Start-Job -ScriptBlock { param($x) Test-Path -LiteralPath $x } -ArgumentList $p
+    $ok = $false
+    if (Wait-Job $j -Timeout 120) { $ok = [bool](Receive-Job $j) } else { Log "WARNING: no answer from $p after 2 minutes (is the Z: drive connected?)" }
+    Remove-Job $j -Force
+    return $ok
+}
+
 # ---------------------------------------------------------------- scan
 Log '--- sync started'
 try {
 $reports = New-Object System.Collections.Generic.List[object]
-$awpFiles = New-Object System.Collections.Generic.List[object]
+$clients = New-Object System.Collections.Generic.List[object]
 foreach ($src in $sources) {
-    if (-not (Test-Path -LiteralPath $src.root)) { Log "WARNING: folder not found, skipped: $($src.root)"; continue }
+    if (-not (Test-Folder $src.root)) { Log "WARNING: folder not found, skipped: $($src.root)"; continue }
     Log "Scanning $($src.root) ..."
     $t0 = Get-Date
-    $all = Get-AllFiles $src.root
-    $recent = 0
-    foreach ($fi in $all) {
-        if ($fi.LastWriteTimeUtc -lt $cutoffUtc -or $fi.Name.StartsWith('~$')) { continue }
-        $ext = $fi.Extension.ToLower()
-        $rel = $fi.FullName.Substring($src.root.Length).TrimStart('\') -replace '\\', '/'
-        $stem = [IO.Path]::GetFileNameWithoutExtension($fi.Name)
-        if ($src.type -eq 'report') {
-            if ($ext -ne '.pdf') { continue }
-            $p = Parse-Name $stem
+    if ($src.type -eq 'report') {
+        $all = Get-AllFiles $src.root
+        foreach ($fi in $all) {
+            if ($fi.LastWriteTimeUtc -lt $cutoffUtc -or $fi.Name.StartsWith('~$') -or $fi.Extension.ToLower() -ne '.pdf') { continue }
+            $rel = $fi.FullName.Substring($src.root.Length).TrimStart('\') -replace '\\', '/'
+            $p = Parse-Name ([IO.Path]::GetFileNameWithoutExtension($fi.Name))
             $top = ($rel -split '/')[0]
             $fy = [regex]::Match($top, '(20\d{2})')
             $fyFolder = if ($fy.Success -and ($rel -match '/')) { $fy.Groups[1].Value } elseif ($p.fye) { $p.fye.Substring(0, 4) } else { '' }
-            $reports.Add([pscustomobject]@{ path = $fi.FullName; rel = $rel; name = $fi.Name; ext = $ext; mtime = $fi.LastWriteTimeUtc
+            $reports.Add([pscustomobject]@{ path = $fi.FullName; rel = $rel; name = $fi.Name; mtime = $fi.LastWriteTimeUtc
                 company = $p.company; fye = $p.fye; fy_folder = $fyFolder; key = (Norm $p.company); size = $fi.Length; root = $src.root })
-        } else {
-            if ($awpExt -notcontains $ext) { continue }
-            $awpFiles.Add([pscustomobject]@{ root = $src.root; rel = $rel; stem = $stem; mtime = $fi.LastWriteTimeUtc })
         }
-        $recent++
+        Log ("  {0:N0} files checked in {1:N0} s, {2} saved since 1 Nov 2026" -f $all.Count, ((Get-Date) - $t0).TotalSeconds, $reports.Count)
+        $all = $null
+    } else {
+        $found = Find-ClientFolders $src.root
+        $n = 0
+        foreach ($c in $found) {
+            if ($c.mtime -lt $cutoffUtc) { continue }
+            $c | Add-Member root $src.root
+            $clients.Add($c); $n++
+        }
+        Log ("  {0} client folders found in {1:N0} s, {2} dated 1 Nov 2026 or later" -f $found.Count, ((Get-Date) - $t0).TotalSeconds, $n)
     }
-    Log ("  {0:N0} files checked in {1:N0} s, {2} saved since 1 Nov 2026" -f $all.Count, ((Get-Date) - $t0).TotalSeconds, $recent)
-    $all = $null
 }
 
 # reports: latest version per company + FYE
@@ -235,40 +266,24 @@ foreach ($f in ($reports | Sort-Object mtime -Descending)) {
 }
 $nr = $items.Count
 
-# AWPs: group recently saved files by client folder
-$folders = @{}
-foreach ($f in $awpFiles) {
-    $segs = $f.rel -split '/'
-    $k = -1; $info = $null
-    for ($i = 0; $i -lt $segs.Length - 1; $i++) { $info = Client-Info $segs[$i]; if ($info) { $k = $i; break } }
-    if ($k -lt 0) {
-        if ($segs.Length -lt 2) { continue }            # loose file at the top of the AWP folder
-        $k = [Math]::Min(2, $segs.Length - 2)           # no client-looking folder: use the 3rd level (or the parent)
-        $info = @{ company = (Clean-Company (Find-Date $segs[$k]).rest); fye = (Find-Date $segs[$k]).fye }
-        if (-not $info.company -or $segs[$k] -match $reGeneric) { continue }   # e.g. a loose "Report" folder
+# AWPs: one row per client folder. FYE from the folder name, otherwise the most common date in its file names.
+foreach ($c in $clients) {
+    $c | Add-Member files (Get-AllFiles $c.path)
+    if (-not $c.fye) {
+        $cnt = @{}
+        foreach ($fi in $c.files) { $d = (Find-Date ([IO.Path]::GetFileNameWithoutExtension($fi.Name))).fye; if ($d) { $cnt[$d] = 1 + [int]$cnt[$d] } }
+        if ($cnt.Count) { $c.fye = ($cnt.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key }
     }
-    $crel = ($segs[0..$k] -join '/')
-    $fk = $f.root + '|' + $crel.ToUpper()
-    if (-not $folders.ContainsKey($fk)) {
-        $folders[$fk] = [pscustomobject]@{ root = $f.root; crel = $crel; top = $segs[$k]; company = $info.company; fye = $info.fye
-            mtime = $f.mtime; fyes = @{} }
-    }
-    $g = $folders[$fk]
-    if ($f.mtime -gt $g.mtime) { $g.mtime = $f.mtime }
-    if (-not $g.fye) { $d = (Find-Date $f.stem).fye; if ($d) { $g.fyes[$d] = 1 + [int]$g.fyes[$d] } }
 }
-foreach ($g in $folders.Values) {
-    if (-not $g.fye -and $g.fyes.Count) { $g.fye = ($g.fyes.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key }
-}
-# same client + FYE in two places (e.g. moved to Archive): keep the most recently saved folder
+# same client + FYE in two places (e.g. moved to Archive): keep the newest folder
 $awps = New-Object System.Collections.Generic.List[object]
-foreach ($g in ($folders.Values | Sort-Object mtime -Descending)) {
+foreach ($g in ($clients | Sort-Object mtime -Descending)) {
     $key = Norm $g.company
     $dup = $false
     foreach ($h in $awps) { if ($h.fye -eq $g.fye -and (Similar $h.key $key)) { $dup = $true; break } }
     if (-not $dup) { $g | Add-Member key $key; $g | Add-Member type 'awp'; $awps.Add($g) }
 }
-Log ("Found {0} audit reports and {1} AWP client folders saved since 1 Nov 2026." -f $nr, $awps.Count)
+Log ("Found {0} audit reports and {1} AWP client folders dated 1 Nov 2026 or later." -f $nr, $awps.Count)
 
 # ---------------------------------------------------------------- compare and upload
 $state = @{}
@@ -293,9 +308,12 @@ foreach ($f in $todo) {
                 saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $f.name; source_path = $f.rel; source_root = $f.root; ext = '.pdf' }
         } else {
             $zipPath = Join-Path $tmpDir ($id + '.zip')
-            $dir = Join-Path $f.root ($f.crel -replace '/', '\')
-            $n = Build-Zip $dir $f.top $zipPath $true      # only files saved on or after 1 Nov 2026
+            $n = Build-Zip $f.files $f.path $f.top $zipPath $false     # the whole client folder
             $note = ''
+            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) {
+                $n = Build-Zip $f.files $f.path $f.top $zipPath $true
+                $note = ' (whole folder is over 50 MB, so only files saved since 1 Nov 2026 are in the ZIP)'
+            }
             if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 50 MB): $label"; $failed++; Remove-Item -LiteralPath $zipPath -Force; continue }
             if ($n -eq 0) { Log "SKIPPED (no readable files): $label"; $failed++; continue }
             $bytes = [IO.File]::ReadAllBytes($zipPath); Remove-Item -LiteralPath $zipPath -Force
