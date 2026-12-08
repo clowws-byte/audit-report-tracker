@@ -7,11 +7,13 @@
 //
 // Actions (POST JSON body {action, id?}):
 //   list              -> { me, rows }
-//   file              -> the file bytes for a pending audit report or AWP
+//   file              -> { url } a 10-minute download link for a pending audit report or AWP
 //   confirm_download  -> mark downloaded, record who/when, delete the PDF from storage
 //   not_cct           -> mark Not CCT Client, record who/when, delete the PDF from storage
 //   admin_state       -> CCTaxLab admins only: ids/status/saved_at of every row (for the Sync button)
-//   ?action=admin_upload (body = file bytes, header x-meta = base64 JSON) -> admins only: add/update a waiting file
+//   ?action=admin_upload (body = file bytes, header x-meta = base64 JSON) -> admins only: add/update a waiting file (small)
+//   ?action=admin_upload_url / ?action=admin_commit (header x-meta) -> admins only: one-time link to PUT a file of
+//                        any size straight into storage, then record the row
 //   restore           -> CCTaxLab admins only: move a report back to pending (Page 1).
 //                        Its PDF was deleted, so the next sync_reports.py run re-uploads it.
 //
@@ -35,6 +37,24 @@ const MIME: Record<string, string> = {
 const UPLOAD_EXT = new Set(["pdf", "xlsx", "xlsm", "xls", "docx", "doc", "zip"]);
 const MAX_BYTES = 50 * 1024 * 1024;
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : null);
+
+function readMeta(req: Request) {
+  let meta: Record<string, unknown>;
+  try {
+    const b64 = req.headers.get("x-meta") ?? "";
+    meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))));
+  } catch { return null; }
+  const id = str(meta.id, 120);
+  const docType = meta.doc_type === "awp" ? "awp" : meta.doc_type === "report" ? "report" : null;
+  const ext = (str(meta.ext, 10) ?? "").toLowerCase().replace(/^\./, "");
+  const fileName = str(meta.file_name, 400);
+  const company = str(meta.company, 400);
+  if (!id || !/^[ra]_[A-Za-z0-9_]{1,110}$/.test(id) || !docType || !UPLOAD_EXT.has(ext) || !fileName || !company) return null;
+  if ((docType === "report") !== id.startsWith("r_")) return null;
+  const fye = typeof meta.fye === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.fye) ? meta.fye : null;
+  const savedAt = typeof meta.saved_at === "string" && !isNaN(Date.parse(meta.saved_at)) ? meta.saved_at : null;
+  return { id, docType, ext, fileName, company, fye, savedAt, obj: `${id}.${ext}`, raw: meta };
+}
 
 async function adminUpload(req: Request) {
   let meta: Record<string, unknown>;
@@ -165,7 +185,37 @@ Deno.serve(async (req) => {
   const who = await cctStaff(token);
   if (!who) return json(req, 403, { error: "Your CCTaxLab account is not approved for this tool." });
 
-  if (new URL(req.url).searchParams.get("action") === "admin_upload") {
+  const qa = new URL(req.url).searchParams.get("action");
+  if (qa === "admin_upload_url" || qa === "admin_commit") {
+    if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can sync files." });
+    try {
+      const m = readMeta(req);
+      if (!m) return json(req, 400, { error: "Missing or invalid fields" });
+      const { data: cur } = await admin.from("audit_reports").select("status,storage_path").eq("id", m.id).maybeSingle();
+      if (cur && cur.status !== "pending") return json(req, 200, { ok: true, skipped: "already_handled" });
+      if (qa === "admin_upload_url") {
+        const { data, error } = await admin.storage.from(BUCKET).createSignedUploadUrl(m.obj, { upsert: true });
+        if (error || !data) throw error ?? new Error("no upload url");
+        return json(req, 200, { ok: true, signedUrl: data.signedUrl });
+      }
+      const { data: there } = await admin.storage.from(BUCKET).exists(m.obj);
+      if (!there) return json(req, 400, { error: "File not found in storage; upload it first" });
+      if (cur?.storage_path && cur.storage_path !== m.obj) await admin.storage.from(BUCKET).remove([cur.storage_path]);
+      const row = {
+        id: m.id, doc_type: m.docType, company: m.company, fye: m.fye, saved_at: m.savedAt, file_name: m.fileName,
+        fy_folder: str(m.raw.fy_folder, 20) ?? "", source_path: str(m.raw.source_path, 800),
+        source_root: str(m.raw.source_root, 400), storage_path: m.obj, status: "pending",
+      };
+      const { error: rowErr } = await admin.from("audit_reports").upsert(row, { onConflict: "id" });
+      if (rowErr) throw rowErr;
+      return json(req, 200, { ok: true, added: !cur, attached: !!cur && !cur.storage_path, replaced: !!cur?.storage_path });
+    } catch (e) {
+      console.error(e);
+      return json(req, 500, { error: "Server error. Please try again." });
+    }
+  }
+
+  if (qa === "admin_upload") {
     if (!who.isAdmin) return json(req, 403, { error: "Only CCTaxLab admins can sync files." });
     try {
       const out = await adminUpload(req);
@@ -198,17 +248,10 @@ Deno.serve(async (req) => {
         if (!body.id) return json(req, 400, { error: "id required" });
         const { data: row } = await admin
           .from("audit_reports").select("file_name,storage_path,status").eq("id", body.id).maybeSingle();
-        if (!row || row.status !== "pending" || !row.storage_path) return json(req, 404, { error: "This report is no longer available to download." });
-        const { data: blob, error } = await admin.storage.from(BUCKET).download(row.storage_path);
-        if (error || !blob) return json(req, 404, { error: "The PDF could not be found in storage." });
-        return new Response(blob, {
-          headers: {
-            ...cors(req),
-            "Content-Type": mimeOf(row.file_name),
-            "Content-Disposition": `attachment; filename="${encodeURIComponent(row.file_name)}"`,
-            "Cache-Control": "no-store",
-          },
-        });
+        if (!row || row.status !== "pending" || !row.storage_path) return json(req, 404, { error: "This file is no longer available to download." });
+        const { data, error } = await admin.storage.from(BUCKET).createSignedUrl(row.storage_path, 600, { download: row.file_name });
+        if (error || !data) return json(req, 404, { error: "The file could not be found in storage." });
+        return json(req, 200, { url: data.signedUrl, name: row.file_name });
       }
       case "confirm_download": {
         if (!body.id) return json(req, 400, { error: "id required" });

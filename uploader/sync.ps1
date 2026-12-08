@@ -38,7 +38,7 @@ $sources = @(
 )
 $skipNames = @('thumbs.db', 'desktop.ini', '.ds_store')
 $cutoffUtc = [DateTimeOffset]::Parse('2026-11-01T00:00:00+08:00').UtcDateTime
-$zipLimit = 49MB
+$zipLimit = 1900MB
 $tmpDir = Join-Path $env:TEMP 'AuditTrackerSync'
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
@@ -180,10 +180,16 @@ function Build-Zip($files, [string]$dir, [string]$top, [string]$zipPath, [bool]$
     return $n
 }
 
-function Send-File($meta, [byte[]]$bytes) {
+# Uploads a file in three steps: ask for a one-time upload link, PUT the file straight into storage, then
+# record the row. This has no 50 MB limit (the bucket allows up to 2 GB).
+function Send-File($meta, [string]$filePath, [string]$contentType) {
     $metaB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($meta | ConvertTo-Json -Compress)))
-    return Invoke-RestMethod -Method Post -Uri ($url + '?action=upload') -Headers @{ 'x-ingest-token' = $token; 'x-meta' = $metaB64 } `
-        -Body $bytes -ContentType 'application/octet-stream' -TimeoutSec 900
+    $h = @{ 'x-ingest-token' = $token; 'x-meta' = $metaB64 }
+    $link = Invoke-RestMethod -Method Post -Uri ($url + '?action=upload_url') -Headers $h -TimeoutSec 120
+    if ($link.skipped) { return $link }
+    Invoke-WebRequest -Method Put -Uri $link.signedUrl -InFile $filePath -ContentType $contentType -Headers @{ 'x-upsert' = 'true' } `
+        -UseBasicParsing -TimeoutSec 3600 | Out-Null
+    return Invoke-RestMethod -Method Post -Uri ($url + '?action=commit') -Headers $h -TimeoutSec 120
 }
 
 function To-Utc($v) {
@@ -301,28 +307,31 @@ foreach ($f in $todo) {
     $label = if ($f.type -eq 'awp') { $f.crel } else { $f.rel }
     try {
         if ($f.type -eq 'report') {
-            if ($f.size -gt $zipLimit) { Log "SKIPPED (over 50 MB): $label"; $failed++; continue }
+            if ($f.size -gt $zipLimit) { Log "SKIPPED (over 1.9 GB): $label"; $failed++; continue }
+            $upPath = Join-Path $tmpDir ($id + '.pdf')
             $in = Open-Read $f.path
-            try { $ms = New-Object IO.MemoryStream; $in.CopyTo($ms); $bytes = $ms.ToArray() } finally { $in.Dispose() }
+            try { $o = [IO.File]::Create($upPath); try { $in.CopyTo($o) } finally { $o.Dispose() } } finally { $in.Dispose() }
+            $ctype = 'application/pdf'
             $meta = [ordered]@{ id = $id; doc_type = 'report'; company = $f.company; fye = $f.fye; fy_folder = $f.fy_folder
                 saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $f.name; source_path = $f.rel; source_root = $f.root; ext = '.pdf' }
         } else {
-            $zipPath = Join-Path $tmpDir ($id + '.zip')
-            $n = Build-Zip $f.files $f.path $f.top $zipPath $false     # the whole client folder
+            $upPath = Join-Path $tmpDir ($id + '.zip')
+            $n = Build-Zip $f.files $f.path $f.top $upPath $false     # the whole client folder
             $note = ''
-            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) {
-                $n = Build-Zip $f.files $f.path $f.top $zipPath $true
-                $note = ' (whole folder is over 50 MB, so only files saved since 1 Nov 2026 are in the ZIP)'
+            if ((Get-Item -LiteralPath $upPath).Length -gt $zipLimit) {
+                $n = Build-Zip $f.files $f.path $f.top $upPath $true
+                $note = ' (whole folder is over 1.9 GB, so only files saved since 1 Nov 2026 are in the ZIP)'
             }
-            if ((Get-Item -LiteralPath $zipPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 50 MB): $label"; $failed++; Remove-Item -LiteralPath $zipPath -Force; continue }
-            if ($n -eq 0) { Log "SKIPPED (no readable files): $label"; $failed++; continue }
-            $bytes = [IO.File]::ReadAllBytes($zipPath); Remove-Item -LiteralPath $zipPath -Force
+            if ((Get-Item -LiteralPath $upPath).Length -gt $zipLimit) { Log "SKIPPED (ZIP over 1.9 GB): $label"; $failed++; Remove-Item -LiteralPath $upPath -Force; continue }
+            if ($n -eq 0) { Log "SKIPPED (no readable files): $label"; $failed++; Remove-Item -LiteralPath $upPath -Force; continue }
+            $mb = [Math]::Round((Get-Item -LiteralPath $upPath).Length / 1MB, 1)
+            $ctype = 'application/zip'
             $fileName = (($f.top -replace '[\\/:*?"<>|]', '_').Trim()) + '.zip'
             $meta = [ordered]@{ id = $id; doc_type = 'awp'; company = $f.company; fye = $f.fye; fy_folder = $(if ($f.fye) { $f.fye.Substring(0, 4) } else { '' })
                 saved_at = $f.mtime.ToString('yyyy-MM-ddTHH:mm:ssZ'); file_name = $fileName; source_path = $f.crel; source_root = $f.root; ext = '.zip' }
-            $label = "$label  [$n files, $([Math]::Round($bytes.Length / 1MB, 1)) MB]$note"
+            $label = "$label  [$n files, $mb MB]$note"
         }
-        $res = Send-File $meta $bytes
+        try { $res = Send-File $meta $upPath $ctype } finally { if (Test-Path -LiteralPath $upPath) { Remove-Item -LiteralPath $upPath -Force } }
         if ($res.skipped) { $handled++ }
         elseif ($cur -and -not $cur.has_file) { $added++; Log "attached $($f.type): $($f.company)  FYE $($f.fye)  ($label)" }
         elseif ($cur) { $replaced++; Log "updated $($f.type): $($f.company)  FYE $($f.fye)  ($label)" }

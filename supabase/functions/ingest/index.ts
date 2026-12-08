@@ -8,7 +8,10 @@
 // is safe in a public repository. The token itself lives in settings.txt on the office PC.
 //
 //   POST ?action=state                       -> [{ id, status, saved_at, has_file }]
-//   POST ?action=upload  (body = file bytes)  header "x-meta" = base64(JSON row)
+//   POST ?action=upload  (body = file bytes)  header "x-meta" = base64(JSON row)   (small files)
+//   POST ?action=upload_url                    header "x-meta" -> { signedUrl } one-time link to PUT the file
+//                                              straight into storage (any size the bucket allows)
+//   POST ?action=commit                        header "x-meta" -> adds/updates the row once the file is there
 //
 // Deploy with JWT verification off.
 
@@ -16,7 +19,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const TOKEN_SHA256 = "cada3ba791d908493a99acb7d0004b4bf54680f88867cd3b70f3b4752085c21b";
 const BUCKET = "audit-reports";
-const MAX_BYTES = 50 * 1024 * 1024;
+const MAX_BYTES = 50 * 1024 * 1024; // for ?action=upload only; bigger files use upload_url
 const EXT = new Set([".pdf", ".xlsx", ".xlsm", ".xls", ".docx", ".doc", ".zip"]);
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -56,6 +59,35 @@ function sameLength(a: string, b: string) {
 
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : null);
 
+type Meta = { id: string; docType: string; ext: string; fileName: string; company: string; fye: string | null; savedAt: string | null; obj: string; raw: Record<string, unknown> };
+function readMeta(req: Request): Meta | null {
+  let meta: Record<string, unknown>;
+  try {
+    const b64 = req.headers.get("x-meta") ?? "";
+    meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))));
+  } catch { return null; }
+  const id = str(meta.id, 120);
+  const docType = meta.doc_type === "awp" ? "awp" : meta.doc_type === "report" ? "report" : null;
+  const ext = (str(meta.ext, 10) ?? "").toLowerCase();
+  const fileName = str(meta.file_name, 400);
+  const company = str(meta.company, 400);
+  if (!id || !/^[ra]_[A-Za-z0-9_]{1,110}$/.test(id) || !docType || !EXT.has(ext) || !fileName || !company) return null;
+  if ((docType === "report") !== id.startsWith("r_")) return null;
+  const fye = typeof meta.fye === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meta.fye) ? meta.fye : null;
+  const savedAt = typeof meta.saved_at === "string" && !isNaN(Date.parse(meta.saved_at)) ? meta.saved_at : null;
+  return { id, docType, ext, fileName, company, fye, savedAt, obj: id + ext, raw: meta };
+}
+async function saveRow(m: Meta, cur: { storage_path: string | null } | null) {
+  if (cur?.storage_path && cur.storage_path !== m.obj) await admin.storage.from(BUCKET).remove([cur.storage_path]);
+  const row = {
+    id: m.id, doc_type: m.docType, company: m.company, fye: m.fye, saved_at: m.savedAt, file_name: m.fileName,
+    fy_folder: str(m.raw.fy_folder, 20) ?? "", source_path: str(m.raw.source_path, 800),
+    source_root: str(m.raw.source_root, 400), storage_path: m.obj, status: "pending",
+  };
+  const { error } = await admin.from("audit_reports").upsert(row, { onConflict: "id" });
+  if (error) throw error;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json(405, { error: "POST only" });
@@ -68,6 +100,22 @@ Deno.serve(async (req) => {
       const { data, error } = await admin.from("audit_reports").select("id,status,saved_at,storage_path");
       if (error) throw error;
       return json(200, (data ?? []).map((r) => ({ id: r.id, status: r.status, saved_at: r.saved_at, has_file: !!r.storage_path })));
+    }
+
+    if (action === "upload_url" || action === "commit") {
+      const m = readMeta(req);
+      if (!m) return json(400, { error: "Missing or invalid fields" });
+      const { data: cur } = await admin.from("audit_reports").select("status,storage_path").eq("id", m.id).maybeSingle();
+      if (cur && cur.status !== "pending") return json(200, { ok: true, skipped: "already_handled" });
+      if (action === "upload_url") {
+        const { data, error } = await admin.storage.from(BUCKET).createSignedUploadUrl(m.obj, { upsert: true });
+        if (error || !data) throw error ?? new Error("no upload url");
+        return json(200, { ok: true, signedUrl: data.signedUrl });
+      }
+      const { data: there } = await admin.storage.from(BUCKET).exists(m.obj);
+      if (!there) return json(400, { error: "File not found in storage; upload it first" });
+      await saveRow(m, cur);
+      return json(200, { ok: true, added: !cur, replaced: !!cur });
     }
 
     if (action === "upload") {

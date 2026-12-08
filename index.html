@@ -194,7 +194,9 @@ async function download(r) {
   if (busy[r.id]) return;
   busy[r.id] = true; msg = ''; render();
   try {
-    const res = await call('file', r.id, true);
+    const link = await call('file', r.id);
+    const res = await fetch(link.url);
+    if (!res.ok) throw new Error('The file could not be downloaded.');
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = el('a', { href: url, download: r.file_name || r.company });
@@ -408,7 +410,7 @@ async function runSync() {
   if (!ready.length) { S.status = 'Choose at least one folder first.'; renderSync(); return; }
   S.running = true; S.cancel = false; S.log = []; renderSync();
   const log = (t) => { S.log.unshift(t); if (S.log.length > 200) S.log.pop(); };
-  const LIMIT = 49 * 1024 * 1024;
+  const LIMIT = 1900 * 1024 * 1024;
   try {
     const found = [];
     const counter = { n: 0 };
@@ -464,7 +466,7 @@ async function runSync() {
       try {
         if (f.type === 'report') {
           label = f.rel;
-          if (f.file.size > LIMIT) { failed++; log(`Skipped (over 50 MB): ${f.rel}`); continue; }
+          if (f.file.size > LIMIT) { failed++; log(`Skipped (over 1.9 GB): ${f.rel}`); continue; }
           body = f.file;
           meta = { id: f.id, doc_type: 'report', company: f.company, fye: f.fye, fy_folder: f.fy_folder,
             saved_at: new Date(f.mtime).toISOString(), file_name: f.name, source_path: f.rel, source_root: f.s.path, ext: '.pdf' };
@@ -473,7 +475,7 @@ async function runSync() {
           S.status = `Zipping ${i + 1} of ${todo.length}: ${f.company}`; renderSync();
           let z = await zipFolder(f, false);   // the whole client folder
           if (z.blob.size > LIMIT) z = await zipFolder(f, true);
-          if (z.blob.size > LIMIT) { failed++; log(`Skipped (ZIP over 50 MB): ${f.crel}`); continue; }
+          if (z.blob.size > LIMIT) { failed++; log(`Skipped (ZIP over 1.9 GB): ${f.crel}`); continue; }
           if (!z.n) { failed++; log(`Skipped (no files): ${f.crel}`); continue; }
           body = z.blob;
           meta = { id: f.id, doc_type: 'awp', company: f.company, fye: f.fye, fy_folder: f.fye ? f.fye.slice(0, 4) : '',
@@ -483,9 +485,20 @@ async function runSync() {
         const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(meta))));
         const headers = { 'x-cct-token': session.access_token, 'x-meta': b64, 'Content-Type': 'application/octet-stream' };
         if (FN_KEY) { headers.apikey = FN_KEY; headers.Authorization = 'Bearer ' + FN_KEY; }
-        const res = await fetch(FN_URL + '?action=admin_upload', { method: 'POST', headers, body });
-        const out = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(out.error || ('HTTP ' + res.status));
+        // one-time link: the file goes straight into storage (no size cap from the function), then record the row
+        const post = async (q) => {
+          const r2 = await fetch(FN_URL + '?action=' + q, { method: 'POST', headers });
+          const o = await r2.json().catch(() => ({}));
+          if (!r2.ok) throw new Error(o.error || ('HTTP ' + r2.status));
+          return o;
+        };
+        const link = await post('admin_upload_url');
+        let out = link;
+        if (!link.skipped) {
+          const put = await fetch(link.signedUrl, { method: 'PUT', headers: { 'Content-Type': meta.ext === '.zip' ? 'application/zip' : 'application/pdf', 'x-upsert': 'true' }, body });
+          if (!put.ok) throw new Error('Upload to storage failed (HTTP ' + put.status + ')');
+          out = await post('admin_commit');
+        }
         if (out.skipped) handled++;
         else if (out.replaced) { updated++; log(`Updated ${typeName(f.type)}: ${f.company} (${label})`); }
         else { added++; log(`${out.attached ? 'Attached' : 'Added'} ${typeName(f.type)}: ${f.company} (${label})`); }
